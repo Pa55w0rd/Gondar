@@ -19,6 +19,8 @@ type DBFinding struct {
 	EvidenceVersion       int64
 	ReportEvidenceVersion int64
 	ReportSource          *FindingReportSource
+	ReportReview          *FindingReportReview
+	ReportReviewStale     bool
 	TrafficBindings       []FindingTrafficBinding // populated only for export
 
 	ID              int64
@@ -490,7 +492,7 @@ RETURNING id, created_at`, s.expID, audit.NodeID, utf8Clean(audit.Worker), utf8C
 // 再按时间倒序,与「导出汇总报告」的分组顺序一致。
 func (d *DB) ListFindingsForExport(f FindingFilter, ids []int64) ([]*DBFinding, error) {
 	const order = `ORDER BY CASE f.severity WHEN 'critical' THEN 4 WHEN 'high' THEN 3 WHEN 'medium' THEN 2 WHEN 'low' THEN 1 ELSE 0 END DESC, f.created_at DESC`
-	cols := findingSelectCols + `, COALESCE(f.report, '')`
+	cols := findingSelectCols + findingReportDeliveryCols
 
 	var q string
 	var args []any
@@ -526,14 +528,10 @@ func (d *DB) ListFindingsForExport(f FindingFilter, ids []int64) ([]*DBFinding, 
 
 	var out []*DBFinding
 	for rows.Next() {
-		f := &DBFinding{}
-		var aidsJSON string
-		if err := rows.Scan(&f.ID, &f.TaskID, &f.NodeID, &f.VulnClass, &f.Name, &f.Severity,
-			&f.Summary, &f.Evidence, &f.Worker, &aidsJSON, &f.Status, &f.CreatedAt,
-			&f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.TrafficCount, &f.Report); err != nil {
+		f, err := scanFindingReportDelivery(rows)
+		if err != nil {
 			return nil, err
 		}
-		_ = json.Unmarshal([]byte(aidsJSON), &f.AssetIDs)
 		out = append(out, f)
 	}
 	return out, rows.Err()
@@ -653,26 +651,45 @@ func (d *DB) FindingStats() (*FindingStats, error) {
 // full Markdown report), or nil when no row has that id. Unlike the list queries
 // it also selects `report` — that column is only needed on the detail page.
 func (d *DB) GetFinding(id int64) (*DBFinding, error) {
-	f := &DBFinding{}
-	var aidsJSON string
-	err := d.QueryRow(`SELECT `+findingSelectCols+`, COALESCE(f.report, '')
+	f, err := scanFindingReportDelivery(d.QueryRow(`SELECT `+findingSelectCols+findingReportDeliveryCols+`
 		FROM findings f
 		LEFT JOIN tasks t ON f.task_id = t.id
-		WHERE f.id = $1`, id).Scan(
-		&f.ID, &f.TaskID, &f.NodeID, &f.VulnClass, &f.Name, &f.Severity,
-		&f.Summary, &f.Evidence, &f.Worker, &aidsJSON, &f.Status, &f.CreatedAt,
-		&f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.TrafficCount, &f.Report)
+		WHERE f.id = $1`, id))
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	_ = json.Unmarshal([]byte(aidsJSON), &f.AssetIDs)
-	if f.Report!=""{
+	if f.Report != "" {
 		f.ReportSource, err = d.currentFindingReportSource(f)
-		if err != nil {return nil,err}
+		if err != nil {
+			return nil, err
+		}
 	}
+	return f, nil
+}
+
+const findingReportDeliveryCols = `, COALESCE(f.report, ''), (` + reportReviewCurrentSQL + `), f.report_review IS NOT NULL`
+
+func scanFindingReportDelivery(row interface{ Scan(...any) error }) (*DBFinding, error) {
+	f := &DBFinding{}
+	var aidsJSON string
+	var review []byte
+	var hasReview bool
+	err := row.Scan(&f.ID, &f.TaskID, &f.NodeID, &f.VulnClass, &f.Name, &f.Severity,
+		&f.Summary, &f.Evidence, &f.Worker, &aidsJSON, &f.Status, &f.CreatedAt,
+		&f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.TrafficCount, &f.Report, &review, &hasReview)
+	if err != nil {
+		return nil, err
+	}
+	_ = json.Unmarshal([]byte(aidsJSON), &f.AssetIDs)
+	if len(review) != 0 {
+		if err := json.Unmarshal(review, &f.ReportReview); err != nil {
+			return nil, err
+		}
+	}
+	f.ReportReviewStale = hasReview && f.ReportReview == nil
 	return f, nil
 }
 

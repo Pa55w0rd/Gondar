@@ -42,6 +42,7 @@ type FormState = {
   args: string;
   url: string;
   env: string;
+  clearEnv: boolean;
   insecure: boolean;
 };
 const emptyForm: FormState = {
@@ -51,6 +52,7 @@ const emptyForm: FormState = {
   args: "",
   url: "",
   env: "",
+  clearEnv: false,
   insecure: false,
 };
 
@@ -95,23 +97,17 @@ export default function MCPPage() {
     setForm((f) => ({ ...f, ...patch }));
   }
 
-  function parseEnv(text: string): Record<string, string> {
-    const out: Record<string, string> = {};
+  function parseEnv(text: string): Record<string, string> | undefined {
+    const out: Record<string, string> = Object.create(null);
     for (const line of text.split("\n")) {
       const trimmed = line.trim();
       if (!trimmed) continue;
       const idx = trimmed.indexOf("=");
-      if (idx > 0) {
-        const key = trimmed.slice(0, idx).trim();
-        if (key) out[key] = trimmed.slice(idx + 1).trim();
-      }
+      const key = idx > 0 ? trimmed.slice(0, idx).trim() : "";
+      if (!key) throw new Error("环境变量和请求头须按每行 KEY=VALUE 填写");
+      out[key] = trimmed.slice(idx + 1).trim();
     }
-    return out;
-  }
-  function envToText(env: Record<string, string> | undefined): string {
-    return Object.entries(env ?? {})
-      .map(([k, v]) => `${k}=${v}`)
-      .join("\n");
+    return Object.keys(out).length > 0 ? out : undefined;
   }
 
   function openAdd() {
@@ -132,7 +128,8 @@ export default function MCPPage() {
       command: s.command ?? "",
       args: JSON.stringify(s.args ?? []),
       url: s.url ?? "",
-      env: envToText(s.env),
+      env: "",
+      clearEnv: false,
       insecure: s.insecure ?? false,
     });
     setTab("config");
@@ -167,6 +164,7 @@ export default function MCPPage() {
     if (form.args.includes("<填写授权目录>")) { toast.error("请先填写明确的授权目录"); return; }
     setSaving(true);
     try {
+      const env = form.clearEnv ? {} : parseEnv(form.env);
       const base =
         form.transport !== "stdio"
           ? {
@@ -174,14 +172,12 @@ export default function MCPPage() {
               url: form.url.trim(),
               command: "",
               args: [] as string[],
-              env: parseEnv(form.env), // 远程模式下 env 即请求头
               insecure: form.insecure,
             }
           : {
               transport: "stdio" as const,
               command: form.command.trim(),
               args: parseMCPArguments(form.args),
-              env: parseEnv(form.env),
               insecure: false,
             };
       await api.saveMcpServer({
@@ -189,9 +185,15 @@ export default function MCPPage() {
         name: form.name.trim(),
         enabled: editing ? editing.enabled : !presetId,
         ...base,
+        ...(env === undefined ? {} : { env }),
       });
       toast.success(editing ? "已保存" : "已添加 MCP 服务器");
-      if (!editing) setOpen(false);
+      if (editing) {
+        setEditing({ ...editing, env_configured: env === undefined ? editing.env_configured : Object.keys(env).length > 0 });
+        setF({ env: "", clearEnv: false });
+      } else {
+        setOpen(false);
+      }
       load();
     } catch (e) {
       toast.error(`保存失败：${(e as Error).message}`);
@@ -343,8 +345,21 @@ export default function MCPPage() {
               form.transport !== "stdio" ? "Authorization=Bearer xxxx" : "API_KEY=xxxx\nFOO=bar"
             }
             value={form.env}
+            disabled={form.clearEnv}
+            autoComplete="off"
             onChange={(e) => setF({ env: e.target.value })}
           />
+          {editing && (
+            <div className="space-y-2">
+              <p className="text-muted-foreground text-xs">
+                {editing.env_configured ? "已配置。" : "未配置。"}留空保留现有值，填写后替换整组。
+              </p>
+              <label className="flex items-center gap-2 text-sm">
+                <Checkbox checked={form.clearEnv} onCheckedChange={(v) => setF({ clearEnv: v === true })} />
+                清空已保存的环境变量或请求头
+              </label>
+            </div>
+          )}
         </div>
       </div>
     );

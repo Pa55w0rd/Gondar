@@ -1,12 +1,12 @@
 package server
 
 import (
-	"archive/zip"
 	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -31,9 +31,9 @@ import (
 // 证据附件限额（v0.5.0）。默认"样本策略"：worker 只保存证明性样本，全量
 // 数据留在任务工作目录、不随报告分发。限额防的是误存全量 PII/超大文件。
 const (
-	maxArtifactFileBytes = 20 << 20  // 单文件 20MB
-	maxTaskArtifactCount = 300       // 每任务最多 300 个（实战任务证据量常超 100）
-	maxTaskArtifactBytes = 500 << 20 // 每任务总量 500MB
+	maxArtifactFileBytes = db.MaxArtifactFileBytes
+	maxTaskArtifactCount = db.MaxTaskArtifactCount
+	maxTaskArtifactBytes = db.MaxTaskArtifactBytes
 )
 
 // artifactKindByExt 按扩展名推断附件类型（报告里分区展示用）。
@@ -177,16 +177,7 @@ func (s *Server) recordArtifactForIntent(taskID, intentID, findingID int64, runD
 	if info.Size() > maxArtifactFileBytes {
 		return nil, fmt.Errorf("文件超过单附件上限（20MB）：%d 字节", info.Size())
 	}
-	if count, total, err := pg.CountTaskArtifacts(taskKey); err == nil {
-		if count >= maxTaskArtifactCount {
-			return nil, fmt.Errorf("本任务附件已达上限（%d 个），请合并或删除后再存", maxTaskArtifactCount)
-		}
-		if total+info.Size() > maxTaskArtifactBytes {
-			return nil, fmt.Errorf("本任务附件总量将超过上限（500MB）")
-		}
-	}
-
-	return s.recordArtifactAbsForIntent(abs, taskKey, intentID, findingID, name, kind, sourceURL, note, info.Size())
+	return s.recordArtifactAbsForIntent(abs, taskKey, intentID, findingID, name, kind, sourceURL, note)
 }
 
 // listTaskArtifacts 任务附件列表（不含存储路径）。
@@ -428,65 +419,6 @@ func writeThumbnailGo(src, dst string, maxEdge int) error {
 	return os.WriteFile(dst, buf.Bytes(), 0o644)
 }
 
-// exportTaskArtifacts 把任务全部附件打成 zip：artifacts/<name> + manifest.json。
-// manifest 记录来源 URL、采集时间、sha256 与说明——SRC 取证提交需要这些。
-func (s *Server) exportTaskArtifacts(w http.ResponseWriter, r *http.Request) {
-	taskID := r.PathValue("id")
-	pg := s.m.PG()
-	if pg == nil {
-		writeErr(w, 500, "PG 不可用")
-		return
-	}
-	list, err := pg.ListTaskArtifacts(taskID)
-	if err != nil {
-		writeErr(w, 500, err.Error())
-		return
-	}
-	if len(list) == 0 {
-		writeErr(w, 404, "该任务没有证据附件")
-		return
-	}
-	w.Header().Set("Content-Type", "application/zip")
-	w.Header().Set("Content-Disposition", attachmentDisposition(fmt.Sprintf("task-%s-artifacts.zip", taskID)))
-	zw := zip.NewWriter(w)
-	defer zw.Close()
-	manifest := make([]map[string]any, 0, len(list))
-	seen := map[string]int{}
-	for _, a := range list {
-		abs := filepath.Join(s.m.dir, a.Storage)
-		data, err := os.ReadFile(abs)
-		if err != nil {
-			continue // 文件丢失的登记跳过，manifest 里如实缺席
-		}
-		name := a.Name
-		if n := seen[name]; n > 0 {
-			ext := filepath.Ext(name)
-			name = strings.TrimSuffix(name, ext) + fmt.Sprintf("-%d", n+1) + ext
-		}
-		seen[a.Name]++
-		fw, err := zw.Create("artifacts/" + name)
-		if err != nil {
-			continue
-		}
-		_, _ = fw.Write(data)
-		manifest = append(manifest, map[string]any{
-			"id": a.ID, "finding_id": a.FindingID, "file": "artifacts/" + name, "name": a.Name, "kind": a.Kind,
-			"mime": a.Mime, "size_bytes": a.SizeBytes, "sha256": a.SHA256,
-			"source_url": a.SourceURL, "note": a.Note,
-			"created_at": a.CreatedAt.Format(time.RFC3339),
-		})
-	}
-	mf, _ := json.MarshalIndent(map[string]any{
-		"task_id":     taskID,
-		"exported_at": time.Now().UTC().Format(time.RFC3339),
-		"policy":      "证据政策（v0.4.34）：第一方递交官方，附件一律明文保真、不打码不脱敏；大数据集可整份保存（上限 300 件/500MB），超限优先保留关键样本与清单。",
-		"artifacts":   manifest,
-	}, "", "  ")
-	if fw, err := zw.Create("manifest.json"); err == nil {
-		_, _ = fw.Write(mf)
-	}
-}
-
 // artifactImageData 读一张图片附件（报告 docx 嵌图用）。
 func (s *Server) artifactImageData(a *db.TaskArtifact) ([]byte, bool) {
 	if a == nil || a.Kind != "image" {
@@ -512,18 +444,22 @@ func artifactListJSON(list []db.TaskArtifact) []map[string]any {
 }
 
 // recordArtifactAbs 以绝对路径登记附件（调用方已完成路径边界校验）。
-func (s *Server) recordArtifactAbs(abs, taskKey string, findingID int64, name, kind, sourceURL, note string, size int64) (*db.TaskArtifact, error) {
-	return s.recordArtifactAbsForIntent(abs, taskKey, 0, findingID, name, kind, sourceURL, note, size)
-}
-
-func (s *Server) recordArtifactAbsForIntent(abs, taskKey string, intentID, findingID int64, name, kind, sourceURL, note string, size int64) (*db.TaskArtifact, error) {
+func (s *Server) recordArtifactAbsForIntent(abs, taskKey string, intentID, findingID int64, name, kind, sourceURL, note string) (*db.TaskArtifact, error) {
 	pg := s.m.PG()
 	if pg == nil {
 		return nil, fmt.Errorf("PG 不可用")
 	}
-	data, err := os.ReadFile(abs)
+	src, err := os.Open(abs)
 	if err != nil {
 		return nil, fmt.Errorf("读取文件失败：%w", err)
+	}
+	data, readErr := io.ReadAll(io.LimitReader(src, maxArtifactFileBytes+1))
+	if err := errors.Join(readErr, src.Close()); err != nil {
+		return nil, fmt.Errorf("读取文件失败：%w", err)
+	}
+	size := int64(len(data))
+	if size == 0 || size > maxArtifactFileBytes {
+		return nil, fmt.Errorf("附件实际内容为空或超出单文件大小上限")
 	}
 	sum := sha256.Sum256(data)
 	sha := hex.EncodeToString(sum[:])
@@ -566,15 +502,20 @@ func (s *Server) recordArtifactAbsForIntent(abs, taskKey string, intentID, findi
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("创建附件目录失败：%w", err)
 	}
-	storage := filepath.Join("tasks", taskKey, "artifacts",
-		fmt.Sprintf("%d-%s", time.Now().UnixNano(), name))
-	dst := filepath.Join(s.m.dir, storage)
-	if err := os.WriteFile(dst, data, 0o600); err != nil {
+	file, err := os.CreateTemp(dir, "*-"+name)
+	if err != nil {
+		return nil, fmt.Errorf("创建附件文件失败：%w", err)
+	}
+	dst := file.Name()
+	storage := filepath.Join("tasks", taskKey, "artifacts", filepath.Base(dst))
+	_, writeErr := file.Write(data)
+	if err := errors.Join(writeErr, file.Close()); err != nil {
+		_ = os.Remove(dst)
 		return nil, fmt.Errorf("写入附件失败：%w", err)
 	}
 	a := &db.TaskArtifact{
 		TaskID: taskKey, FindingID: findingID, IntentID: intentID, Name: name, Kind: kind, Mime: autoMime,
-		SizeBytes: int64(len(data)), SHA256: sha, SourceURL: sourceURL,
+		SizeBytes: size, SHA256: sha, SourceURL: sourceURL,
 		Note: note, Storage: storage,
 	}
 	if docpreview.Supports(name) {
@@ -638,7 +579,7 @@ func (s *Server) scanTaskArtifactDir(taskID string) (added, skipped, truncated i
 			return nil
 		}
 		info, e := d.Info()
-		if e != nil || info.Size() <= 0 || info.Size() > maxArtifactFileBytes {
+		if e != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > maxArtifactFileBytes {
 			return nil
 		}
 		// sha256 预检（避免读大文件后才发现重复）
@@ -663,7 +604,11 @@ func (s *Server) scanTaskArtifactDir(taskID string) (added, skipped, truncated i
 			base = decoded
 		}
 		rel, _ := filepath.Rel(root, path)
-		_, e = s.recordArtifactAbs(path, taskID, 0, base, "auto", "", "工作目录历史文件："+rel, info.Size())
+		_, e = s.recordArtifactAbsForIntent(path, taskID, 0, 0, base, "auto", "", "工作目录历史文件："+rel)
+		if errors.Is(e, db.ErrTaskArtifactQuota) {
+			truncated++
+			return filepath.SkipAll
+		}
 		if e != nil {
 			return nil
 		}

@@ -132,7 +132,7 @@ func TestFindingReportRecoveryBindsLeaseSourceWithoutExposingToken(t *testing.T)
 	if job.FindingID != fid {
 		t.Fatal("fixture claim mismatch")
 	}
-	if err := d.CompleteFindingReportRecovery(context.Background(), job, "## Recovered saved evidence", now.Add(time.Minute)); err != nil {
+	if err := d.CompleteFindingReportRecovery(context.Background(), job, "## Recovered saved evidence", fixtureReportReview, now.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	f, err := d.GetFinding(fid)
@@ -146,7 +146,7 @@ func TestFindingReportRecoveryBindsLeaseSourceWithoutExposingToken(t *testing.T)
 	if strings.Contains(string(raw), job.Token) {
 		t.Fatal("lease credential exposed in report provenance")
 	}
-	if err := d.CompleteFindingReportRecovery(t.Context(), job, "must preserve recovered report", now.Add(time.Minute)); !errors.Is(err, ErrFindingReportRecoveryStale) {
+	if err := d.CompleteFindingReportRecovery(t.Context(), job, "must preserve recovered report", fixtureReportReview, now.Add(time.Minute)); !errors.Is(err, ErrFindingReportRecoveryStale) {
 		t.Fatal("completed lease could replace old report")
 	}
 }

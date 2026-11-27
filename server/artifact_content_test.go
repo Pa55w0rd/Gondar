@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -59,6 +60,37 @@ func contentRequest(handler http.HandlerFunc, task string, id int64) *httptest.R
 	w := httptest.NewRecorder()
 	handler(w, r)
 	return w
+}
+
+func TestTaskArtifactQuotaRefusalRemovesUncommittedFile(t *testing.T) {
+	s, original, taskID := artifactContentFixture(t)
+	if _, err := s.m.pg.Exec(`INSERT INTO task_artifacts(task_id,name,storage_path,size_bytes)
+SELECT $1,'quota fixture','fixture/'||i,1 FROM generate_series(1,$2::int) AS i`, original.TaskID, db.MaxTaskArtifactCount-2); err != nil {
+		t.Fatal(err)
+	}
+	runDir := filepath.Join(s.m.dir, "tasks", original.TaskID)
+	for _, name := range []string{"accepted.txt", "refused.txt"} {
+		if err := os.WriteFile(filepath.Join(runDir, name), []byte(name), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record := func(path string) (*db.TaskArtifact, error) {
+		return s.recordArtifactForIntent(taskID, 0, 0, runDir, path, "evidence.txt", "log", "", "")
+	}
+	saved, err := record("accepted.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := record("refused.txt"); !errors.Is(err, db.ErrTaskArtifactQuota) {
+		t.Fatalf("at quota: %v", err)
+	}
+	if duplicate, err := record("accepted.txt"); err != nil || duplicate.ID != saved.ID {
+		t.Fatalf("duplicate at quota: %v", err)
+	}
+	entries, err := os.ReadDir(s.taskArtifactsDir(original.TaskID))
+	if err != nil || len(entries) != 2 {
+		t.Fatalf("refused or duplicate copy remained on disk: %d entries, %v", len(entries), err)
+	}
 }
 
 func TestArtifactContentPreviewOwnerBoundaryAndInertText(t *testing.T) {

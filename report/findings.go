@@ -89,6 +89,7 @@ func FindingsMarkdown(fs []*db.DBFinding, generatedAt time.Time) string {
 			b.WriteString(rep)
 			b.WriteString("\n\n")
 		}
+		writeFindingReviewMarkdown(&b, f)
 		b.WriteString(findingTrafficMarkdown(f, false))
 		b.WriteString("---\n\n")
 	}
@@ -123,8 +124,37 @@ func SingleFindingMarkdown(f *db.DBFinding, generatedAt time.Time) string {
 		b.WriteString(rep)
 		b.WriteString("\n")
 	}
+	writeFindingReviewMarkdown(&b, f)
 	b.WriteString(findingTrafficMarkdown(f, true))
 	return b.String()
+}
+
+func findingReviewLines(f *db.DBFinding) []string {
+	if f.ReportReviewStale {
+		return []string{"材料或原报告已更新，此版本尚无复核结果。"}
+	}
+	if f.ReportReview == nil {
+		return nil
+	}
+	review := f.ReportReview
+	labels := map[string]string{
+		db.ReportReviewSupported:    "有证据支持",
+		db.ReportReviewInsufficient: "材料不足",
+		db.ReportReviewConflicting:  "证据冲突",
+		db.ReportReviewUnavailable:  "复核未完成，已交付现有材料",
+	}
+	lines := []string{labels[review.State], review.Reason}
+	if len(review.References) > 0 {
+		lines = append(lines, "已存响应编号 "+strings.Join(review.References, "、"))
+	}
+	return lines
+}
+
+func writeFindingReviewMarkdown(b *strings.Builder, f *db.DBFinding) {
+	if lines := findingReviewLines(f); len(lines) > 0 {
+		b.WriteString("\n**已有证据复核**\n\n")
+		b.WriteString(evidenceMarkdownBlock(strings.Join(lines, "\n")))
+	}
 }
 
 var unsafeFilenameChars = regexp.MustCompile(`[^\p{Han}\p{L}\p{N}._-]+`)

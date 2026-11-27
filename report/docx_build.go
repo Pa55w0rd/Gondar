@@ -199,6 +199,7 @@ func BuildTaskDocx(in TaskDocxInput) *Docx {
 				d.H4("证据 / PoC")
 				d.Code(ev)
 			}
+			writeFindingReviewDocx(d, f)
 			writeTrafficEvidenceDocx(d, f)
 			writeRetestDocx(d, f, in.Retests)
 			d.P("")
@@ -374,6 +375,15 @@ func trafficRoleCN(role string) string {
 	}
 }
 
+func writeFindingReviewDocx(d *Docx, f *db.DBFinding) {
+	if lines := findingReviewLines(f); len(lines) > 0 {
+		d.H4("已有证据复核")
+		for _, line := range lines {
+			d.P(line)
+		}
+	}
+}
+
 // writeTrafficEvidenceDocx 流量证据小节（A10）：md 导出（report/findings.go）已有
 // 此逻辑，这里在 Word 侧同构呈现——绑定元信息 + 请求/响应头代码块。报文正文
 // 体积大且含二进制形态，交付件保留头部与快照元信息（正文走 md 导出的附件文件）。
@@ -516,6 +526,7 @@ func BuildFindingDocx(in FindingDocxInput) *Docx {
 		d.Code(ev)
 	}
 	// 四、流量证据 / 五、复测记录 —— 与总报告同源（A9/A10）
+	writeFindingReviewDocx(d, f)
 	writeTrafficEvidenceDocx(d, f)
 	if len(in.Retests) > 0 {
 		d.Hei1("复测记录")

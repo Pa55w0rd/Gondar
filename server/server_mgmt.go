@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -884,10 +885,16 @@ func (s *Server) pgListMCP(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	if ms == nil {
-		ms = []*db.MCPServer{}
+	type entry struct {
+		*db.MCPServer
+		EnvConfigured bool `json:"env_configured"`
 	}
-	writeJSON(w, 200, map[string]any{"servers": ms})
+	list := make([]entry, 0, len(ms))
+	for _, m := range ms {
+		list = append(list, entry{MCPServer: m, EnvConfigured: m.EnvConfigured()})
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, 200, map[string]any{"servers": list})
 }
 
 func (s *Server) pgSaveMCP(w http.ResponseWriter, r *http.Request) {
@@ -895,11 +902,16 @@ func (s *Server) pgSaveMCP(w http.ResponseWriter, r *http.Request) {
 	if pg == nil {
 		return
 	}
-	var m db.MCPServer
-	if err := decode(r, &m); err != nil {
-		writeErr(w, 400, err.Error())
+	var input struct {
+		db.MCPServer
+		Env json.RawMessage `json:"env"`
+	}
+	if err := decode(r, &input); err != nil {
+		writeErr(w, 400, "MCP 配置格式无效")
 		return
 	}
+	m := input.MCPServer
+	m.Env = input.Env
 	// transport 受 DB CHECK 约束（stdio/http/sse）。前置校验，非法值返回 400
 	// 而不是让 DB 约束以 500 的形式冒出来。
 	if msg := checkEnum("transport", m.Transport, validMCPTransports); msg != "" {
@@ -909,7 +921,16 @@ func (s *Server) pgSaveMCP(w http.ResponseWriter, r *http.Request) {
 	isNew := m.ID == 0
 	id, err := pg.SaveMCP(&m)
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		switch {
+		case errors.Is(err, db.ErrMCPEnvInvalid):
+			writeErr(w, http.StatusBadRequest, err.Error())
+		case errors.Is(err, db.ErrMCPEnvDestination):
+			writeErr(w, http.StatusConflict, err.Error())
+		case errors.Is(err, sql.ErrNoRows):
+			writeErr(w, http.StatusNotFound, "MCP 不存在")
+		default:
+			writeErr(w, http.StatusInternalServerError, "保存 MCP 配置失败")
+		}
 		return
 	}
 	// On initial add, auto-discover + cache the tool list so the UI shows it right

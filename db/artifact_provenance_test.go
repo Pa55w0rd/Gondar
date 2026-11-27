@@ -2,10 +2,66 @@ package db
 
 import (
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"testing"
 )
+
+func TestTaskArtifactQuotaSerializesNewContentAndAllowsDuplicate(t *testing.T) {
+	for _, quota := range []string{"count", "bytes"} {
+		t.Run(quota, func(t *testing.T) {
+			d, task, _, intent, _ := provenanceFixture(t)
+			key := strconv.FormatInt(task.ID, 10)
+			count, size := MaxTaskArtifactCount-1, int64(1)
+			if quota == "bytes" {
+				count, size = 1, MaxTaskArtifactBytes-1
+			}
+			if _, err := d.Exec(`INSERT INTO task_artifacts(task_id,name,storage_path,size_bytes)
+SELECT $1,'quota fixture','fixture/'||i,$2 FROM generate_series(1,$3::int) AS i`, key, size, count); err != nil {
+				t.Fatal(err)
+			}
+			type result struct {
+				artifact *TaskArtifact
+				err      error
+			}
+			start, done := make(chan struct{}), make(chan result, 2)
+			for i := range 2 {
+				a := &TaskArtifact{TaskID: key, IntentID: intent, Name: "same name.txt", Kind: "log",
+					SizeBytes: 1, SHA256: fmt.Sprintf("%064x", i+1), Storage: fmt.Sprintf("fixture/new%d", i)}
+				go func() {
+					<-start
+					_, err := d.InsertTaskArtifactWithProgress(t.Context(), a)
+					done <- result{a, err}
+				}()
+			}
+			close(start)
+			var committed *TaskArtifact
+			denied := 0
+			for range 2 {
+				r := <-done
+				switch {
+				case errors.Is(r.err, ErrTaskArtifactQuota):
+					denied++
+				case r.err != nil:
+					t.Fatal(r.err)
+				case committed != nil || !r.artifact.NewContent:
+					t.Fatal("concurrent inserts exceeded the task quota")
+				default:
+					committed = r.artifact
+				}
+			}
+			if denied != 1 || committed == nil {
+				t.Fatal("expected one committed artifact and one quota refusal")
+			}
+			duplicate := *committed
+			duplicate.Storage = "fixture/duplicate"
+			if added, err := d.InsertTaskArtifactWithProgress(t.Context(), &duplicate); err != nil || added || duplicate.ID != committed.ID || duplicate.Storage != committed.Storage {
+				t.Fatalf("duplicate at quota did not reuse its receipt: %t %v", added, err)
+			}
+		})
+	}
+}
 
 func provenanceFixture(t *testing.T) (*DB, *Task, *Task, int64, int64) {
 	t.Helper()

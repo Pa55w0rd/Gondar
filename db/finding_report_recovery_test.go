@@ -9,6 +9,8 @@ import (
 	"time"
 )
 
+var fixtureReportReview = FindingReportReview{State: ReportReviewInsufficient, Reason: "合成材料缺少可核验原件。"}
+
 func reportRecoveryFixture(t *testing.T) (*DB, *Task, int64, time.Time) {
 	t.Helper()
 	dsn := os.Getenv("GONDAR_PG_DSN")
@@ -48,8 +50,8 @@ func mustReportClaim(t *testing.T, d *DB, now time.Time) *FindingReportRecovery 
 	return job
 }
 
-func TestReportRecoveryClaimFiltersRealEmptyBodiesAndTaskLifecycle(t *testing.T) {
-	for _, scenario := range []string{"empty", "whitespace", "one_character", "young", "paused", "queued", "deleted", "archiving", "false_positive"} {
+func TestReportRecoveryClaimIncludesExistingReportsAndRespectsTaskLifecycle(t *testing.T) {
+	for _, scenario := range []string{"empty", "whitespace", "one_character", "young", "young_terminal", "paused", "queued", "deleted", "archiving", "false_positive"} {
 		t.Run(scenario, func(t *testing.T) {
 			d, task, fid, now := reportRecoveryFixture(t)
 			var err error
@@ -58,8 +60,11 @@ func TestReportRecoveryClaimFiltersRealEmptyBodiesAndTaskLifecycle(t *testing.T)
 				_, err = d.Exec(`UPDATE findings SET report=E' \t\n\r' WHERE id=$1`, fid)
 			case "one_character":
 				_, err = d.Exec(`UPDATE findings SET report='短' WHERE id=$1`, fid)
-			case "young":
+			case "young", "young_terminal":
 				_, err = d.Exec(`UPDATE findings SET created_at=$2 WHERE id=$1`, fid, now)
+				if err == nil && scenario == "young_terminal" {
+					_, err = d.Exec(`UPDATE tasks SET status='done' WHERE id=$1`, task.ID)
+				}
 			case "paused":
 				err = d.SetPaused(task.ID, true)
 			case "queued":
@@ -83,7 +88,7 @@ func TestReportRecoveryClaimFiltersRealEmptyBodiesAndTaskLifecycle(t *testing.T)
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := scenario == "empty" || scenario == "whitespace"
+			want := scenario == "empty" || scenario == "whitespace" || scenario == "one_character" || scenario == "young_terminal"
 			if (job != nil) != want {
 				t.Fatalf("claim=%+v, want eligible=%t", job, want)
 			}
@@ -91,6 +96,42 @@ func TestReportRecoveryClaimFiltersRealEmptyBodiesAndTaskLifecycle(t *testing.T)
 				t.Fatalf("mixed IDs: %+v", job)
 			}
 		})
+	}
+}
+
+func TestReportRecoveryExistingReportAndReviewVersions(t *testing.T) {
+	d, task, fid, now := reportRecoveryFixture(t)
+	if _, err := d.Exec(`UPDATE findings SET report='已有报告原文' WHERE id=$1`, fid); err != nil {
+		t.Fatal(err)
+	}
+	job := mustReportClaim(t, d, now)
+	review := FindingReportReview{State: ReportReviewConflicting, Reason: "合成记录存在矛盾。"}
+	if err := d.CompleteFindingReportRecovery(t.Context(), job, "不得覆盖已有报告", review, now); err != nil {
+		t.Fatal(err)
+	}
+	f, err := d.GetFinding(fid)
+	if err != nil || f.Report != "已有报告原文" || f.ReportReview == nil || f.ReportReview.State != ReportReviewConflicting || f.Status != FindingPending {
+		t.Fatalf("review changed original report or triage: %+v %v", f, err)
+	}
+	if job, err := d.ClaimFindingReportRecovery(t.Context(), now.Add(time.Hour), time.Hour); err != nil || job != nil {
+		t.Fatalf("conflict awaited manual review or was requeued: %+v %v", job, err)
+	}
+	if _, err := d.Exec(`UPDATE findings SET artifact_evidence_version=artifact_evidence_version+1 WHERE id=$1`, fid); err != nil {
+		t.Fatal(err)
+	}
+	f, err = d.GetFinding(fid)
+	if err != nil || f.Report != "已有报告原文" || f.ReportReview != nil || !f.ReportReviewStale {
+		t.Fatalf("outdated review shown as current: %+v %v", f, err)
+	}
+	now = now.Add(time.Hour)
+	job = mustReportClaim(t, d, now)
+	if err := d.CompleteFindingReportRecovery(t.Context(), job, "降级交付", FindingReportReview{State: ReportReviewUnavailable, Reason: "模型超时"}, now); err != nil {
+		t.Fatal(err)
+	}
+	var archivedReason string
+	if err := d.QueryRow(`SELECT metadata#>>'{previous_report_review,result,reason}' FROM activity
+WHERE exploration_id=$1 AND kind='report_review'`, task.ExplorationID).Scan(&archivedReason); err != nil || archivedReason != review.Reason {
+		t.Fatalf("failed re-review lost the previous result: %q %v", archivedReason, err)
 	}
 }
 
@@ -132,7 +173,7 @@ func TestReportRecoveryConcurrentClaimAndSingleCommit(t *testing.T) {
 		wg.Add(1)
 		go func(report string) {
 			defer wg.Done()
-			errs <- d.CompleteFindingReportRecovery(t.Context(), job, report, now.Add(time.Minute))
+			errs <- d.CompleteFindingReportRecovery(t.Context(), job, report, fixtureReportReview, now.Add(time.Minute))
 		}(report)
 	}
 	wg.Wait()
@@ -182,7 +223,7 @@ func TestReportRecoverySnapshotCASPreservesConcurrentChanges(t *testing.T) {
 			if valid || (renewErr != nil && !errors.Is(renewErr, ErrTaskArchiveState)) {
 				t.Fatalf("changed claim renewed: %t %v", valid, renewErr)
 			}
-			err = d.CompleteFindingReportRecovery(t.Context(), job, "过期补写不得覆盖", now.Add(time.Minute))
+			err = d.CompleteFindingReportRecovery(t.Context(), job, "过期补写不得覆盖", fixtureReportReview, now.Add(time.Minute))
 			if !errors.Is(err, ErrFindingReportRecoveryStale) && !errors.Is(err, ErrTaskArchiveState) {
 				t.Fatalf("stale commit=%v", err)
 			}
@@ -214,7 +255,7 @@ func TestReportRecoveryPersistentBudgetAndLeaseFence(t *testing.T) {
 	if job.Attempt != 2 || job.Token == old.Token {
 		t.Fatal(job)
 	}
-	if err := d.CompleteFindingReportRecovery(t.Context(), old, "old process", now); !errors.Is(err, ErrFindingReportRecoveryStale) {
+	if err := d.CompleteFindingReportRecovery(t.Context(), old, "old process", fixtureReportReview, now); !errors.Is(err, ErrFindingReportRecoveryStale) {
 		t.Fatalf("old lease committed: %v", err)
 	}
 	for {
@@ -289,7 +330,7 @@ func TestReportRecoveryArchiveDefaultsAndLeaseReset(t *testing.T) {
 	if next, err := d.ClaimFindingReportRecovery(t.Context(), now.Add(48*time.Hour), time.Hour); err != nil || next != nil {
 		t.Fatalf("paused restored task auto-delivered: %+v %v", next, err)
 	}
-	if err := d.CompleteFindingReportRecovery(t.Context(), job, "old process", now.Add(time.Minute)); err == nil {
+	if err := d.CompleteFindingReportRecovery(t.Context(), job, "old process", fixtureReportReview, now.Add(time.Minute)); err == nil {
 		t.Fatal("pre-archive worker committed after restore")
 	}
 	legacy, err := normalizeArchivedFindingVersions(json.RawMessage(`[{"id":1,"report":"旧报告"}]`))

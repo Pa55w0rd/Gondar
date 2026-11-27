@@ -100,6 +100,19 @@ func (d *DB) InsertTaskArtifactWithProgress(ctx context.Context, a *TaskArtifact
 			return false, err
 		}
 	}
+	// The owner transaction holds the task row. Duplicates have already
+	// returned, so only newly registered content consumes space and a slot.
+	if a.SizeBytes < 0 || a.SizeBytes > MaxArtifactFileBytes {
+		return false, fmt.Errorf("%w：单个附件大小超出范围", ErrTaskArtifactQuota)
+	}
+	var count int
+	var total int64
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*),COALESCE(SUM(size_bytes),0) FROM task_artifacts WHERE task_id=$1`, a.TaskID).Scan(&count, &total); err != nil {
+		return false, err
+	}
+	if count >= MaxTaskArtifactCount || total > MaxTaskArtifactBytes-a.SizeBytes {
+		return false, fmt.Errorf("%w（最多 %d 个，总计 %d MiB）", ErrTaskArtifactQuota, MaxTaskArtifactCount, MaxTaskArtifactBytes>>20)
+	}
 	if err := tx.QueryRowContext(ctx, `INSERT INTO task_artifacts(task_id,finding_id,intent_id,name,kind,mime,size_bytes,sha256,source_url,note,storage_path,preview_state)
 VALUES ($1,NULLIF($2,0),NULLIF($3,0),$4,$5,NULLIF($6,''),$7,NULLIF($8,''),NULLIF($9,''),NULLIF($10,''),$11,NULLIF($12,'')) RETURNING id,created_at`,
 		a.TaskID, a.FindingID, a.IntentID, a.Name, a.Kind, a.Mime, a.SizeBytes, a.SHA256, a.SourceURL, a.Note, a.Storage, a.PreviewState).Scan(&a.ID, &a.CreatedAt); err != nil {

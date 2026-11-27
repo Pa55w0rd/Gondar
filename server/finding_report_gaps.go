@@ -32,5 +32,5 @@ func (e *Engine) warnFindingsWithoutReport(t *Task) {
 		ids[i] = fmt.Sprintf("#%d", id)
 	}
 	e.emitActivity(t, db.Activity{Worker: "system", Kind: "text", Summary: fmt.Sprintf(
-		"收尾交付提示：本任务有 %d 条漏洞记录缺少详细报告（最多列5条：%s）。请核对后补齐再导出；此提示不代表漏洞已确认，也不自动延长或重启任务。", gap.Total, strings.Join(ids, "、"))})
+		"收尾交付提示：本任务有 %d 条记录缺少详细报告（最多列5条：%s）。开启自动复核时，后台会按已有材料交付报告和证据状态。", gap.Total, strings.Join(ids, "、"))})
 }

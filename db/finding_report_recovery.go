@@ -33,6 +33,20 @@ type FindingReportRecovery struct {
 	TaskChainConfigured                      bool
 }
 
+const (
+	ReportReviewSupported    = "supported"
+	ReportReviewInsufficient = "insufficient"
+	ReportReviewConflicting  = "conflicting"
+	ReportReviewUnavailable  = "unavailable"
+)
+
+// FindingReportReview describes evidence in a report, independently of triage.
+type FindingReportReview struct {
+	State      string   `json:"state"`
+	Reason     string   `json:"reason"`
+	References []string `json:"references,omitempty"`
+}
+
 // Failure backoff is persistent and bounded; restarting cannot reset the budget.
 func FindingReportRecoveryBackoff(attempt int) time.Duration {
 	return time.Hour << uint(min(max(attempt-1, 0), 3))
@@ -44,8 +58,16 @@ const reportRecoveryEligibleTaskSQL = `EXISTS (
  AND NOT EXISTS (SELECT 1 FROM task_archives a WHERE a.task_id=t.id AND a.state<>'archive_failed')
 )`
 
-const reportRecoveryEmptySQL = `btrim(COALESCE(f.report,''), E' \t\n\r')=''
- AND f.status NOT IN ('false_positive','ignored','duplicate')`
+const reportRecoveryEmptySQL = `btrim(COALESCE(f.report,''), E' \t\n\r')=''`
+
+const reportReviewSnapshotSQL = `encode(sha256(convert_to((` + findingReviewVersionSQL + `)::text,'UTF8')),'hex')`
+
+const reportReviewCurrentSQL = `CASE WHEN f.report_review->>'snapshot'=(` + reportReviewSnapshotSQL + `)
+ THEN f.report_review->'result' END`
+
+const reportRecoveryNeededSQL = `f.status NOT IN ('false_positive','ignored','duplicate','risk_accepted') AND (
+ f.report_review->>'snapshot' IS DISTINCT FROM (` + reportReviewSnapshotSQL + `)
+ OR f.report_review->'result'->>'state'='unavailable')`
 
 // ClaimFindingReportRecovery serializes with evidence writers and archive
 // admission. It charges the attempt before any model call; a crash consumes that
@@ -61,11 +83,12 @@ func (d *DB) ClaimFindingReportRecovery(ctx context.Context, now time.Time, leas
 	err = d.WithEvidenceTx(ctx, func(tx *sql.Tx) error {
 		var id, taskID int64
 		err := tx.QueryRowContext(ctx, `SELECT f.id,f.task_id FROM findings f
- WHERE `+reportRecoveryEmptySQL+` AND `+reportRecoveryEligibleTaskSQL+`
- AND f.created_at<=$1 AND f.report_recovery_attempts<$2
+ WHERE `+reportRecoveryNeededSQL+` AND `+reportRecoveryEligibleTaskSQL+`
+ AND (f.created_at<=$1 OR EXISTS (SELECT 1 FROM tasks t WHERE t.id=f.task_id AND t.status IN ('done','failed','timeout')))
+ AND f.report_recovery_attempts<$2
  AND (f.report_recovery_next_at IS NULL OR f.report_recovery_next_at<=$3)
  AND (f.report_recovery_lease_until IS NULL OR f.report_recovery_lease_until<=$3)
- ORDER BY f.report_recovery_next_at NULLS FIRST,f.created_at,f.id LIMIT 1`,
+ ORDER BY (`+reportRecoveryEmptySQL+`) DESC,f.report_recovery_next_at NULLS FIRST,f.created_at,f.id LIMIT 1`,
 			now.Add(-FindingReportRecoveryMinAge), FindingReportRecoveryMaxAttempts, now).Scan(&id, &taskID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
@@ -86,7 +109,7 @@ func (d *DB) ClaimFindingReportRecovery(ctx context.Context, now time.Time, leas
  report_recovery_attempts=f.report_recovery_attempts+1,
  report_recovery_token=$3,report_recovery_lease_until=$4,report_recovery_error=''
  FROM tasks t WHERE f.id=$1 AND f.task_id=$2 AND t.id=f.task_id
- AND `+reportRecoveryEmptySQL+` AND `+reportRecoveryEligibleTaskSQL+`
+ AND `+reportRecoveryNeededSQL+` AND `+reportRecoveryEligibleTaskSQL+`
  RETURNING COALESCE(f.node_id,0),t.exploration_id,f.report_recovery_attempts,
  f.name,f.vulnclass,f.severity,f.summary,f.evidence,f.evidence_version,
  (`+findingReviewVersionSQL+`)::text,COALESCE(t.active_llm_profile_id,t.llm_profile_id),
@@ -127,7 +150,7 @@ func (d *DB) RenewFindingReportRecovery(ctx context.Context, job *FindingReportR
 		}
 		result, err := tx.ExecContext(ctx, `UPDATE findings f SET report_recovery_lease_until=$5
  WHERE f.id=$1 AND f.task_id=$2 AND f.report_recovery_token=$3
- AND f.report_recovery_lease_until>$4 AND `+reportRecoveryEmptySQL+`
+ AND f.report_recovery_lease_until>$4
  AND `+reportRecoveryEligibleTaskSQL+` AND (`+findingReviewVersionSQL+`)=$6::jsonb`,
 			job.FindingID, job.TaskID, job.Token, now, now.Add(lease), string(job.ReviewVersion))
 		if err != nil {
@@ -140,22 +163,47 @@ func (d *DB) RenewFindingReportRecovery(ctx context.Context, job *FindingReportR
 	return valid, err
 }
 
-// Complete never overwrites even a one-character report. Snapshot equality
-// covers text/metadata, triage, traffic and artifact evidence versions.
-func (d *DB) CompleteFindingReportRecovery(ctx context.Context, job *FindingReportRecovery, report string, now time.Time) error {
-	if strings.TrimSpace(report) == "" {
+// Complete writes the review and fills an empty report in one transaction.
+// Snapshot equality covers existing text, triage and evidence versions.
+func (d *DB) CompleteFindingReportRecovery(ctx context.Context, job *FindingReportRecovery, report string, review FindingReportReview, now time.Time) error {
+	if strings.TrimSpace(report) == "" || strings.TrimSpace(review.Reason) == "" {
 		return errors.New("报告补写正文为空")
 	}
+	var retryAt *time.Time
+	switch review.State {
+	case ReportReviewSupported, ReportReviewInsufficient, ReportReviewConflicting:
+	case ReportReviewUnavailable:
+		next := now.Add(FindingReportRecoveryBackoff(job.Attempt))
+		retryAt = &next
+	default:
+		return errors.New("未知的报告复核状态")
+	}
+	reviewJSON, err := json.Marshal(review)
+	if err != nil {
+		return err
+	}
+	report = utf8Clean(report)
 	return d.WithEvidenceTx(ctx, func(tx *sql.Tx) error {
 		if err := LockTaskEvidenceTx(tx, job.TaskID); err != nil {
 			return err
 		}
-		result, err := tx.ExecContext(ctx, `UPDATE findings f SET report=$4,report_evidence_version=$5,
- report_recovery_token='',report_recovery_lease_until=NULL,report_recovery_next_at=NULL,report_recovery_error=''
+		var blank bool
+		err := tx.QueryRowContext(ctx, `SELECT (`+reportRecoveryEmptySQL+`) FROM findings f WHERE f.id=$1`, job.FindingID).Scan(&blank)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrFindingReportRecoveryStale
+		}
+		if err != nil {
+			return err
+		}
+		result, err := tx.ExecContext(ctx, `UPDATE findings f SET
+ report=CASE WHEN $8 THEN $4 ELSE f.report END,
+ report_evidence_version=CASE WHEN $8 THEN $5 ELSE f.report_evidence_version END,
+ report_recovery_attempts=CASE WHEN $9::timestamptz IS NULL THEN 0 ELSE f.report_recovery_attempts END,
+ report_recovery_token='',report_recovery_lease_until=NULL,report_recovery_next_at=$9,report_recovery_error=''
  WHERE f.id=$1 AND f.task_id=$2 AND f.report_recovery_token=$3 AND f.report_recovery_lease_until>$6
- AND `+reportRecoveryEmptySQL+` AND `+reportRecoveryEligibleTaskSQL+`
+ AND `+reportRecoveryEligibleTaskSQL+`
  AND (`+findingReviewVersionSQL+`)=$7::jsonb`,
-			job.FindingID, job.TaskID, job.Token, utf8Clean(report), job.EvidenceVersion, now, string(job.ReviewVersion))
+			job.FindingID, job.TaskID, job.Token, report, job.EvidenceVersion, now, string(job.ReviewVersion), blank, retryAt)
 		if err != nil {
 			return err
 		}
@@ -166,7 +214,24 @@ func (d *DB) CompleteFindingReportRecovery(ctx context.Context, job *FindingRepo
 		if err != nil {
 			return err
 		}
-		return storeFindingReportSourceTx(ctx, tx, job.FindingID, recoveryReportSource(job, utf8Clean(report), now))
+		if blank {
+			if err := storeFindingReportSourceTx(ctx, tx, job.FindingID, recoveryReportSource(job, report, now)); err != nil {
+				return err
+			}
+		}
+		// Preserve prior review receipts in the existing activity ledger. Identical
+		// fallback results need no additional historical copy on each retry.
+		if _, err := tx.ExecContext(ctx, `INSERT INTO activity(exploration_id,node_id,worker,kind,summary,metadata)
+SELECT t.exploration_id,f.node_id,'reporter','report_review','已保留上一个版本的报告复核结果',
+ jsonb_build_object('finding_id',f.id,'previous_report_review',f.report_review,'activity_origin','runtime')
+FROM findings f JOIN tasks t ON t.id=f.task_id WHERE f.id=$1 AND f.report_review IS NOT NULL
+ AND (f.report_review->>'snapshot' IS DISTINCT FROM (`+reportReviewSnapshotSQL+`) OR f.report_review->'result' IS DISTINCT FROM $2::jsonb)`,
+			job.FindingID, string(reviewJSON)); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE findings f SET report_review=jsonb_build_object(
+ 'snapshot',(`+reportReviewSnapshotSQL+`),'result',$2::jsonb) WHERE f.id=$1`, job.FindingID, string(reviewJSON))
+		return err
 	})
 }
 
@@ -213,4 +278,9 @@ func normalizeArchivedFindingReportRecovery(row map[string]any) {
 	}
 	row["report_recovery_token"] = ""
 	row["report_recovery_lease_until"] = nil
+	if review, ok := row["report_review"].(map[string]any); ok {
+		// Restored bindings may receive new IDs. Retain the historical text without
+		// treating its original references as a review of the restored snapshot.
+		delete(review, "snapshot")
+	}
 }

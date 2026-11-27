@@ -19,6 +19,7 @@ type Input struct {
 	GeneratedAt time.Time
 	AssetCounts map[string]int
 	Findings    []*db.Node
+	Deliveries  []*db.DBFinding
 }
 
 type findingView struct {
@@ -54,7 +55,7 @@ func Markdown(in Input) string {
 
 	// summary
 	fmt.Fprintf(&b, "## 摘要\n\n")
-	fmt.Fprintf(&b, "- 确认发现：**%d** 个\n", len(in.Findings))
+	fmt.Fprintf(&b, "- 图中已登记发现：**%d** 个\n", len(in.Findings))
 	fmt.Fprintf(&b, "- 资产：")
 	var types []string
 	for t := range in.AssetCounts {
@@ -72,7 +73,7 @@ func Markdown(in Input) string {
 	// findings
 	fmt.Fprintf(&b, "## 发现\n\n")
 	if len(in.Findings) == 0 {
-		b.WriteString("_本次未确认漏洞。_\n\n")
+		b.WriteString("_探索图中暂无已登记发现。_\n\n")
 	} else {
 		fs := make([]findingView, 0, len(in.Findings))
 		for _, n := range in.Findings {
@@ -85,6 +86,20 @@ func Markdown(in Input) string {
 			if f.PoC != "" {
 				fmt.Fprintf(&b, "**PoC / 证据：**\n\n```\n%s\n```\n\n", f.PoC)
 			}
+		}
+	}
+	if len(in.Deliveries) > 0 {
+		b.WriteString("## 报告交付与证据复核\n\n")
+		for _, f := range in.Deliveries {
+			status := "详细报告待生成"
+			if strings.TrimSpace(f.Report) != "" {
+				status = "详细报告已交付"
+			}
+			fmt.Fprintf(&b, "### 发现 #%d · %s\n\n", f.ID, status)
+			if f.NodeID == nil && f.Summary != "" {
+				b.WriteString(evidenceMarkdownBlock(f.Summary))
+			}
+			writeFindingReviewMarkdown(&b, f)
 		}
 	}
 

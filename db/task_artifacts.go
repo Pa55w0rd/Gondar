@@ -2,8 +2,17 @@ package db
 
 import (
 	"context"
+	"errors"
 	"time"
 )
+
+const (
+	MaxArtifactFileBytes = 20 << 20
+	MaxTaskArtifactCount = 300
+	MaxTaskArtifactBytes = 500 << 20
+)
+
+var ErrTaskArtifactQuota = errors.New("任务附件配额已满")
 
 // TaskArtifact 是任务级证据附件（v0.5.0）：worker 扒到的数据样本、截图、
 // 日志等，落盘到任务目录并登记，随报告导出成证据包。默认只存"证明性样本"

@@ -331,6 +331,8 @@ func coverageAssetRefDTO(ref db.AssetRef) CoverageAssetRefDTO {
 
 type FindingDTO struct {
 	ReportSource          *db.FindingReportSource    `json:"report_source,omitempty"`
+	ReportReview          *db.FindingReportReview    `json:"report_review,omitempty"`
+	ReportReviewStale     bool                       `json:"report_review_stale,omitempty"`
 	TrafficCount          int                        `json:"traffic_count"`
 	EvidenceVersion       int64                      `json:"evidence_version"`
 	ReportEvidenceVersion int64                      `json:"report_evidence_version"`
@@ -474,6 +476,7 @@ func findingFromDB(f *db.DBFinding, assets map[int64]*db.Asset) FindingDTO {
 	d := FindingDTO{
 		ID:           i64s(f.ID),
 		ReportSource: f.ReportSource,
+		ReportReview: f.ReportReview, ReportReviewStale: f.ReportReviewStale,
 		FindingID:    i64s(f.ID),
 		TrafficCount: f.TrafficCount, EvidenceVersion: f.EvidenceVersion, ReportEvidenceVersion: f.ReportEvidenceVersion,
 		ReportStale: f.Report != "" && f.EvidenceVersion != f.ReportEvidenceVersion, TrafficBindings: f.TrafficBindings,

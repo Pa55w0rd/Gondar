@@ -957,8 +957,8 @@ export default function SystemSettingsPage() {
             </div>
             <div className="flex items-center justify-between gap-4 rounded-lg border p-3">
               <div className="flex flex-col gap-1">
-                <span className="font-medium text-sm">自动补齐缺失报告</span>
-                <span className="text-muted-foreground text-xs">仅用已有材料生成，最多尝试6次，失败后退避；跳过暂停任务，不访问目标或重启扫描。关闭后不再领取新报告，已开始的生成按原预算结束。</span>
+                <span className="font-medium text-sm">自动复核已有证据并交付报告</span>
+                <span className="text-muted-foreground text-xs">使用已保存的材料，保留原报告和证据。材料不足、冲突或模型超时时也会交付并标明原因。故障后按原有间隔退避，最多尝试六次。</span>
               </div>
               <Switch checked={reportRecoveryEnabled} disabled={!loaded || savingAutoFinish} onCheckedChange={setReportRecoveryEnabled} />
             </div>

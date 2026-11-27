@@ -47,6 +47,10 @@ func verifyFile(path, hash string, length int64) error {
 		return err
 	}
 	defer f.Close()
+	return verifyBody(f, hash, length)
+}
+
+func verifyBody(f io.Reader, hash string, length int64) error {
 	h := sha256.New()
 	n, err := io.Copy(h, f)
 	if err != nil {
@@ -318,11 +322,19 @@ func (s *Store) OpenBody(snapshot db.TrafficEvidenceSnapshot, side string) (*os.
 	if err != nil {
 		return nil, 0, err
 	}
-	if err = verifyFile(path, hash, length); err != nil {
+	f, err := os.Open(path)
+	if err != nil {
 		return nil, 0, err
 	}
-	f, err := os.Open(path)
-	return f, length, err
+	if err = verifyBody(f, hash, length); err != nil {
+		f.Close()
+		return nil, 0, err
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		f.Close()
+		return nil, 0, err
+	}
+	return f, length, nil
 }
 
 // CopySnapshots is used by both report downloads and portable task archives.

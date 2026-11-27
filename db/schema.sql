@@ -1187,6 +1187,7 @@ ALTER TABLE findings ADD COLUMN IF NOT EXISTS report_recovery_next_at TIMESTAMPT
 ALTER TABLE findings ADD COLUMN IF NOT EXISTS report_recovery_token TEXT NOT NULL DEFAULT '';
 ALTER TABLE findings ADD COLUMN IF NOT EXISTS report_recovery_lease_until TIMESTAMPTZ;
 ALTER TABLE findings ADD COLUMN IF NOT EXISTS report_recovery_error TEXT NOT NULL DEFAULT '';
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS report_review JSONB;
 CREATE INDEX IF NOT EXISTS idx_findings_report_recovery ON findings(report_recovery_next_at,created_at,id)
     WHERE btrim(report, E' \t\n\r')='' AND report_recovery_attempts<6;
 

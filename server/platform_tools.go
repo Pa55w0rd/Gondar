@@ -263,7 +263,7 @@ func mcpSchema(withID bool) map[string]any {
 		"transport": strParam("stdio | http / sse"),
 		"command":   strParam("stdio 的启动命令(如 npx)"),
 		"args":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "命令参数数组"},
-		"env":       map[string]any{"type": "object", "description": "环境变量 {KEY:VALUE}"},
+		"env":       map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}, "description": "环境变量或请求头。修改现有记录时省略可保留，传空对象可清空"},
 		"url":       strParam("http/sse 的 URL"),
 		"enabled":   map[string]any{"type": "boolean", "description": "是否启用(默认 true)"},
 		"insecure":  map[string]any{"type": "boolean", "description": "http: 跳过 TLS 证书校验(自签证书时置 true, 默认 false)"},

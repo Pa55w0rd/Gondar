@@ -244,6 +244,27 @@ function FindingDetailInner() {
                   ) : (
                     <p className="text-muted-foreground text-sm">暂无详细报告。</p>
                   )}
+                  {finding.report_review && (
+                    <div className="mt-4 space-y-2 rounded-md border p-3 text-sm">
+                      <p className="font-medium">
+                        已有证据复核 · {{
+                          supported: "有证据支持",
+                          insufficient: "材料不足",
+                          conflicting: "证据冲突",
+                          unavailable: "复核未完成，已交付现有材料",
+                        }[finding.report_review.state]}
+                      </p>
+                      <p className="whitespace-pre-wrap break-words">{finding.report_review.reason}</p>
+                      {!!finding.report_review.references?.length && (
+                        <p className="text-muted-foreground text-xs">
+                          已存响应编号 {finding.report_review.references.join("、")}
+                        </p>
+                      )}
+                    </div>
+                  )}
+                  {finding.report_review_stale && (
+                    <p className="mt-3 text-muted-foreground text-xs">材料或原报告已更新，此版本尚无复核结果。</p>
+                  )}
                 </CardContent>
               </Card>
               {/* 关联流量放在报告之后（v0.4.9）：先看结论与叙事，再下钻原始报文；

@@ -2,10 +2,17 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
+	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"iter"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -93,11 +100,12 @@ func TestReportRecoverySavesOnlyClaimedFindingWithoutToolsOrTaskRestart(t *testi
 		if data["finding_id"] != float64(fid) || data["task_id"] != float64(task.ID) || data["finding_node_id"] != float64(other) {
 			t.Fatalf("IDs mixed in model input: %+v", data)
 		}
-		return recoveryText("## 漏洞概述\n仅描述合成证据。\n\n## 证据限制与未验证范围\n没有重新探测。", "end_turn")
+		return recoveryText(`{"state":"insufficient","reason":"仅有合成证据摘要。","references":[]}`, "end_turn")
 	}}
 	s.runFindingReportRecovery(t.Context(), job, prov, agent.Config{}, 12*time.Minute)
 	f, err := s.m.pg.GetFinding(fid)
-	if err != nil || calls != 1 || !strings.Contains(f.Report, "合成证据") || f.Evidence != job.Evidence || f.Status != db.FindingPending {
+	if err != nil || calls != 1 || f.Report == "" || f.ReportReview == nil || f.ReportReview.State != db.ReportReviewInsufficient ||
+		!strings.Contains(f.ReportReview.Reason, "合成证据") || f.Evidence != job.Evidence || f.Status != db.FindingPending {
 		t.Fatalf("delivery lost source or failed: %+v calls=%d err=%v", f, calls, err)
 	}
 	f2, _ := s.m.pg.GetFinding(other)
@@ -121,8 +129,8 @@ func TestReportRecoverySavesOnlyClaimedFindingWithoutToolsOrTaskRestart(t *testi
 	}
 }
 
-func TestReportRecoveryDoesNotSavePartialOrToolResponses(t *testing.T) {
-	for _, result := range []string{"empty", "truncated", "provider_error", "tool"} {
+func TestReportRecoveryDeliversSavedMaterialOnModelFailure(t *testing.T) {
+	for _, result := range []string{"empty", "truncated", "provider_error", "timeout", "tool"} {
 		t.Run(result, func(t *testing.T) {
 			s, _, fid, job := reportRecoveryServerFixture(t)
 			prov := recoveryReportProvider{complete: func(context.Context, llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
@@ -133,6 +141,8 @@ func TestReportRecoveryDoesNotSavePartialOrToolResponses(t *testing.T) {
 					return recoveryText("半份报告", "max_tokens")
 				case "provider_error":
 					return llm.Message{}, "", llm.Usage{}, errors.New("fixture private provider diagnostic")
+				case "timeout":
+					return llm.Message{}, "", llm.Usage{}, context.DeadlineExceeded
 				default:
 					return llm.Message{Content: []llm.ContentBlock{{Type: llm.BlockToolUse, Name: "Bash", Input: json.RawMessage(`{"command":"must never run"}`)}}}, "tool_use", llm.Usage{}, nil
 				}
@@ -140,13 +150,126 @@ func TestReportRecoveryDoesNotSavePartialOrToolResponses(t *testing.T) {
 			s.runFindingReportRecovery(t.Context(), job, prov, agent.Config{}, time.Hour)
 			f, _ := s.m.pg.GetFinding(fid)
 			var attempts int
-			var diagnostic, token string
+			var token string
 			var next *time.Time
-			if err := s.m.pg.QueryRow(`SELECT report_recovery_attempts,report_recovery_error,report_recovery_token,report_recovery_next_at FROM findings WHERE id=$1`, fid).Scan(&attempts, &diagnostic, &token, &next); err != nil {
+			if err := s.m.pg.QueryRow(`SELECT report_recovery_attempts,report_recovery_token,report_recovery_next_at FROM findings WHERE id=$1`, fid).Scan(&attempts, &token, &next); err != nil {
 				t.Fatal(err)
 			}
-			if f.Report != "" || attempts != 1 || diagnostic == "" || token != "" || next == nil || time.Until(*next) < 59*time.Minute || strings.Contains(diagnostic, "private") {
-				t.Fatalf("partial result saved or retry not bounded: %+v %d %q %q %v", f, attempts, diagnostic, token, next)
+			if f.Report == "" || f.Evidence != job.Evidence || f.ReportReview == nil || f.ReportReview.State != db.ReportReviewUnavailable ||
+				attempts != 1 || token != "" || next == nil || time.Until(*next) < 59*time.Minute ||
+				strings.Contains(f.ReportReview.Reason, "private") || strings.Contains(f.Report, "半份报告") {
+				t.Fatalf("fallback or retry not safely settled: %+v %d %q %v", f, attempts, token, next)
+			}
+			if result == "timeout" && !strings.Contains(f.ReportReview.Reason, "超时") {
+				t.Fatal("model timeout was not distinguished from other failures")
+			}
+		})
+	}
+}
+
+func TestReportRecoverySettlesWithExpiredModelContext(t *testing.T) {
+	s, task, fid, job := reportRecoveryServerFixture(t)
+	prov := recoveryReportProvider{complete: func(ctx context.Context, _ llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+		<-ctx.Done()
+		return llm.Message{}, "", llm.Usage{}, ctx.Err()
+	}}
+	s.runFindingReportRecovery(t.Context(), job, prov, agent.Config{}, 2*time.Second)
+	f, err := s.m.pg.GetFinding(fid)
+	if err != nil || f.Report == "" || f.ReportReview == nil || !strings.Contains(f.ReportReview.Reason, "超时") || f.Evidence != job.Evidence {
+		t.Fatalf("the expired model context prevented delivery: %+v %v", f, err)
+	}
+	var status string
+	if err := s.m.pg.QueryRow(`SELECT status FROM tasks WHERE id=$1`, task.ID).Scan(&status); err != nil || status != "created" {
+		t.Fatalf("model timeout changed task lifecycle: %q %v", status, err)
+	}
+}
+
+func TestReportRecoveryCitesOnlyReadableSavedEvidence(t *testing.T) {
+	for _, scenario := range []string{"verified", "corrupt", "review_disagreement"} {
+		t.Run(scenario, func(t *testing.T) {
+			corrupt := scenario == "corrupt"
+			s, task, fid, initial := reportRecoveryServerFixture(t)
+			if err := s.m.pg.FailFindingReportRecovery(t.Context(), initial, "fixture_released", time.Now().Add(-24*time.Hour)); err != nil {
+				t.Fatal(err)
+			}
+			body := []byte(`{"value":"合成材料","token":"fixture-secret"}`)
+			hash := fmt.Sprintf("%x", sha256.Sum256(body))
+			snapshot := db.TrafficEvidenceSnapshot{
+				SourceTrafficID: "saved-test", URL: "https://fixture.invalid/?token=private-query", Method: "GET", Status: 200,
+				RespHash: hash, RespLen: int64(len(body)), ReqHash: fmt.Sprintf("%x", sha256.Sum256(nil)),
+			}
+			snapshot.ID = db.TrafficSnapshotID(snapshot)
+			if err := s.m.pg.WithEvidenceTx(t.Context(), func(tx *sql.Tx) error {
+				return db.AddFindingTrafficTx(tx, fid, []db.PreparedTrafficEvidence{{Snapshot: snapshot, Ref: db.TrafficRef{Role: "proof"}}})
+			}); err != nil {
+				t.Fatal(err)
+			}
+			blob := filepath.Join(s.evidenceStore().Dir, "blobs", hash[:2], hash+".bin")
+			if err := os.MkdirAll(filepath.Dir(blob), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if corrupt {
+				body[0] = '['
+			}
+			if err := os.WriteFile(blob, body, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			job, err := s.m.pg.ClaimFindingReportRecovery(t.Context(), time.Now(), time.Hour)
+			if err != nil || job == nil || len(job.Traffic.Bindings) != 1 {
+				t.Fatalf("claim failed: %+v %v", job, err)
+			}
+			ref := strconv.FormatInt(job.Traffic.Bindings[0].ID, 10)
+			var secondCalls int
+			cfg := agent.Config{Model: "fixture-primary", LimitOwnerID: 91}
+			if scenario == "review_disagreement" {
+				id := int64(92)
+				job.ProfileID = &id
+				s.provByProfile = map[int64]*provEntry{id: {
+					cfg: agent.Config{Model: "fixture-secondary"},
+					prov: recoveryReportProvider{complete: func(_ context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+						secondCalls++
+						if len(req.Tools) != 0 || strings.Contains(req.Messages[0].Text(), "首轮材料不足") {
+							t.Fatal("independent reviewer received tools or the prior verdict")
+						}
+						return recoveryText(fmt.Sprintf(`{"state":"supported","reason":"材料支持此合成记录。","references":[%q]}`, ref), "end_turn")
+					}},
+				}}
+			}
+			prov := recoveryReportProvider{complete: func(_ context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+				material := req.Messages[0].Text()
+				if len(req.Tools) != 0 || strings.Contains(material, "fixture-secret") || strings.Contains(material, "private-query") {
+					t.Fatal("request exposed tools or fixture credentials")
+				}
+				if strings.Contains(material, "stored_response_excerpt") == corrupt {
+					t.Fatal("request did not distinguish verified and corrupted material")
+				}
+				if scenario == "review_disagreement" {
+					return recoveryText(fmt.Sprintf(`{"state":"insufficient","reason":"首轮材料不足。","references":[%q]}`, ref), "end_turn")
+				}
+				return recoveryText(fmt.Sprintf(`{"state":"supported","reason":"当前材料支持合成记录。","references":[%q]}`, ref), "end_turn")
+			}}
+			s.runFindingReportRecovery(t.Context(), job, prov, cfg, time.Hour)
+			f, err := s.m.pg.GetFinding(fid)
+			want := db.ReportReviewSupported
+			if corrupt {
+				want = db.ReportReviewInsufficient
+			}
+			if scenario == "review_disagreement" {
+				want = db.ReportReviewConflicting
+				if secondCalls != 1 {
+					t.Fatalf("independent reviewer called %d times", secondCalls)
+				}
+			}
+			if err != nil || f.Status != db.FindingPending || f.ReportReview == nil || f.ReportReview.State != want {
+				t.Fatalf("material classification wrong: %+v %v", f, err)
+			}
+			taskID := strconv.FormatInt(task.ID, 10)
+			s.m.tasks = map[string]*Task{taskID: {ID: taskID, Store: s.m.pg.Exploration(task.ExplorationID)}}
+			s.m.assets = s.m.pg.Assets()
+			w := httptest.NewRecorder()
+			s.getReport(w, httptest.NewRequest(http.MethodGet, "/api/report?task="+taskID, nil))
+			if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "详细报告已交付") || !strings.Contains(w.Body.String(), f.ReportReview.Reason) {
+				t.Fatal("report export omitted the delivery status or review limitation")
 			}
 		})
 	}
@@ -173,11 +296,11 @@ func TestReportRecoveryPauseAndConcurrentEvidenceRejectDelivery(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				return recoveryText("不可保存的过期报告", "end_turn")
+				return recoveryText(`{"state":"insufficient","reason":"不可保存的过期报告","references":[]}`, "end_turn")
 			}}
 			s.runFindingReportRecovery(t.Context(), job, prov, agent.Config{}, time.Hour)
 			f, _ := s.m.pg.GetFinding(fid)
-			if f.Report != "" || (when == "before_model" && calls != 0) {
+			if f.Report != "" || f.ReportReview != nil || (when == "before_model" && calls != 0) {
 				t.Fatalf("paused or stale source saved: %+v calls=%d", f, calls)
 			}
 		})
@@ -206,12 +329,12 @@ func TestReportRecoveryStreamRequiresCleanEnd(t *testing.T) {
 func TestReportRecoveryRequestBoundsUTF8AndRejectsImpossibleBudget(t *testing.T) {
 	job := &db.FindingReportRecovery{FindingID: 41, TaskID: 503, NodeID: 9001, Evidence: strings.Repeat("现有证据；", 100000)}
 	cfg := agent.Config{ContextWindowK: 16, MaxTokens: 4096}
-	req, err := reportRecoveryRequest(job, nil, "报告格式", cfg)
+	req, err := reportRecoveryRequest(job, nil, cfg)
 	if err != nil || len(req.Tools) != 0 || len(req.Messages[0].Text()) > 100000 || !strings.Contains(req.Messages[0].Text(), "截断") {
 		t.Fatalf("bounded material failed: len=%d err=%v", len(req.Messages), err)
 	}
 	cfg.MaxTokens = 1000000
-	if _, err := reportRecoveryRequest(job, nil, "报告格式", cfg); err == nil {
+	if _, err := reportRecoveryRequest(job, nil, cfg); err == nil {
 		t.Fatal("impossible output reservation ignored")
 	}
 }
@@ -302,7 +425,7 @@ func TestReportRecoveryOnceClaimsAndDeliversWithoutStartingEngines(t *testing.T)
 	var calls int
 	s.llmOn, s.llmProv = true, recoveryReportProvider{complete: func(context.Context, llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
 		calls++
-		return recoveryText("## 恢复报告\n仅用既有合成证据。", "end_turn")
+		return recoveryText(`{"state":"insufficient","reason":"仅用既有合成证据。","references":[]}`, "end_turn")
 	}}
 	count, err := s.recoverFindingReportsOnce(t.Context(), time.Now())
 	if err != nil || count != 1 || calls != 1 {

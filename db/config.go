@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -864,7 +865,7 @@ type MCPServer struct {
 	Transport string          `json:"transport"`
 	Command   string          `json:"command,omitempty"`
 	Args      json.RawMessage `json:"args"`
-	Env       json.RawMessage `json:"env"`
+	Env       json.RawMessage `json:"-"` // runtime environment / HTTP headers, write-only via the API
 	URL       string          `json:"url,omitempty"`
 	Enabled   bool            `json:"enabled"`
 	Insecure  bool            `json:"insecure"`        // http: skip TLS cert verification (self-signed servers, issue #108)
@@ -960,23 +961,61 @@ ON CONFLICT (server_id, tool_name) DO UPDATE SET description=EXCLUDED.descriptio
 	return tx.Commit()
 }
 
+var (
+	ErrMCPEnvInvalid     = errors.New("环境变量或请求头必须是值为字符串的 JSON 对象")
+	ErrMCPEnvDestination = errors.New("连接配置已变化，请为新连接重新填写或明确清空环境变量和请求头")
+)
+
+func (m *MCPServer) EnvConfigured() bool {
+	value := strings.TrimSpace(string(m.Env))
+	return value != "" && value != "{}" && value != "null"
+}
+
+// SaveMCP preserves omitted credentials for the same connection. An explicit
+// object replaces all values, and an empty object clears them.
 func (d *DB) SaveMCP(m *MCPServer) (int64, error) {
 	args, env := string(m.Args), string(m.Env)
 	if args == "" {
 		args = "[]"
 	}
-	if env == "" {
-		env = "{}"
+	if env != "" {
+		var values map[string]*string
+		if json.Unmarshal(m.Env, &values) != nil || values == nil {
+			return 0, ErrMCPEnvInvalid
+		}
+		for key, value := range values {
+			if key == "" || strings.ContainsAny(key, "=\x00\r\n") || value == nil || strings.ContainsRune(*value, 0) ||
+				(m.Transport != "stdio" && strings.ContainsAny(*value, "\r\n")) {
+				return 0, ErrMCPEnvInvalid
+			}
+		}
 	}
 	if m.ID == 0 {
+		if env == "" {
+			env = "{}"
+		}
 		var id int64
 		err := d.QueryRow(`INSERT INTO mcp_servers(name,transport,command,args,env,url,enabled,insecure) VALUES ($1,$2,NULLIF($3,''),$4,$5,NULLIF($6,''),$7,$8) RETURNING id`,
 			m.Name, m.Transport, m.Command, args, env, m.URL, m.Enabled, m.Insecure).Scan(&id)
 		return id, err
 	}
-	_, err := d.Exec(`UPDATE mcp_servers SET name=$1,transport=$2,command=NULLIF($3,''),args=$4,env=$5,url=NULLIF($6,''),enabled=$7,insecure=$8 WHERE id=$9`,
-		m.Name, m.Transport, m.Command, args, env, m.URL, m.Enabled, m.Insecure, m.ID)
-	return m.ID, err
+	var id int64
+	err := d.QueryRow(`UPDATE mcp_servers SET name=$1,transport=$2,command=NULLIF($3,''),args=$4::jsonb,
+env=COALESCE(NULLIF($5,'')::jsonb,env),url=NULLIF($6,''),enabled=$7,insecure=$8 WHERE id=$9
+AND ($5<>'' OR env IN ('{}'::jsonb,'null'::jsonb) OR (transport=$2 AND
+ CASE WHEN transport='stdio' THEN COALESCE(command,'')=$3 AND args=$4::jsonb
+      ELSE COALESCE(url,'')=$6 AND insecure=$8 END)) RETURNING id`,
+		m.Name, m.Transport, m.Command, args, env, m.URL, m.Enabled, m.Insecure, m.ID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		var exists bool
+		if lookupErr := d.QueryRow(`SELECT EXISTS(SELECT 1 FROM mcp_servers WHERE id=$1)`, m.ID).Scan(&exists); lookupErr != nil {
+			return 0, lookupErr
+		}
+		if exists {
+			return 0, ErrMCPEnvDestination
+		}
+	}
+	return id, err
 }
 
 func (d *DB) DeleteMCP(id int64) error {
