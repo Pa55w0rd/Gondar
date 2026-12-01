@@ -5,6 +5,11 @@
 set -u
 cd /app || exit 1
 
+# Keep secrets outside the browsable workspace. The application preserves any
+# existing /app/jwt.key (including file binds) when this directory is first used.
+export GONDAR_KEY_DIR="${GONDAR_KEY_DIR:-/app/keys}"
+mkdir -p "$GONDAR_KEY_DIR" || exit 1
+
 # Explicit opt-out also keeps custom non-root container deployments usable.
 if [ "${GONDAR_INSTALLER_DISABLED:-0}" = "1" ]; then
   echo '[gondar] 已停用容器安装助手，工具体检继续可用' >&2

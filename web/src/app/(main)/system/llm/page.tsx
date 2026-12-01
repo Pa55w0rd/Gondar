@@ -40,7 +40,7 @@ import { api } from "@/lib/api";
 import type { LLMPoolMember, LLMPoolStatus, LLMProfile, LLMRetryOverride } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-import { ProfileRetryFields, RetryPolicyPanel, ZERO_OVERRIDE } from "./_components/retry";
+import { httpRulesError, ProfileRetryFields, RetryPolicyPanel, ZERO_OVERRIDE } from "./_components/retry";
 
 // 思考开关(thinking.type)与思考强度(reasoning_effort)是两个【互相独立】的字段，
 // 各自单独设置——有些接口没有 thinking 字段、只靠强度参数就能激活思考，故需解耦。
@@ -94,7 +94,7 @@ function healthOf(p: LLMProfile, m?: LLMPoolMember): Health {
   }
   if (m?.state === "tripped") {
     return {
-      label: m.cooldown_secs > 0 ? `已熔断 · ${cooldownText(m.cooldown_secs)}` : "已熔断",
+      label: m.retry_after_mode === "blocked" ? "异常冷却值 · 已隔离" : m.retry_after_mode === "server" ? `服务端冷却 · ${cooldownText(m.cooldown_secs)}` : m.cooldown_secs > 0 ? `已熔断 · ${cooldownText(m.cooldown_secs)}` : "已熔断",
       cls: "border-destructive/50 text-destructive",
       hint: m.last_error,
     };
@@ -253,8 +253,9 @@ function PoolSheet({
                         {excluded && <Badge variant="outline">不参与轮询</Badge>}
                         <div className="ml-auto flex items-center gap-2">
                           {m.state === "tripped" && m.cooldown_secs > 0 && (
-                            <span className="text-muted-foreground text-xs">冷却 {cooldownText(m.cooldown_secs)}</span>
+                            <span className="text-muted-foreground text-xs">{m.retry_after_mode === "server" ? "服务端冷却" : "冷却"} {cooldownText(m.cooldown_secs)}</span>
                           )}
+                          {m.retry_after_mode === "blocked" && <span className="text-destructive text-xs">服务端返回异常冷却值，已隔离此配置；修复后可点恢复，其他健康后备继续使用。</span>}
                           {m.state === "degraded" && (
                             <span className="text-muted-foreground text-xs">连续失败 {m.fails} 次</span>
                           )}
@@ -433,6 +434,11 @@ function ProfileSheet({
   async function save() {
     if (!name.trim() || !model.trim()) {
       toast.error("请填写名称与模型");
+      return;
+    }
+    const rulesError = httpRulesError(retry.error_rules);
+    if (rulesError) {
+      toast.error(rulesError);
       return;
     }
     const concurrent = Number(maxConcurrent);

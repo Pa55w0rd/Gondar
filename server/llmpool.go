@@ -31,7 +31,7 @@ func newLLMHealthRegistry(pg *db.DB) *llmpool.Registry {
 		return pg.SaveLLMHealthContext(ctx, *h)
 	}}
 	persist := func(id int64, st llmpool.State) {
-		h := db.LLMHealth{ProfileID: id, Fails: st.Fails, Trips: st.Trips, LastError: st.LastError}
+		h := db.LLMHealth{ProfileID: id, Fails: st.Fails, Trips: st.Trips, LastError: st.LastError, RetryAfterMode: st.RetryAfterMode}
 		if !st.OpenUntil.IsZero() {
 			t := st.OpenUntil
 			h.OpenUntil = &t
@@ -46,7 +46,7 @@ func newLLMHealthRegistry(pg *db.DB) *llmpool.Registry {
 	// profile that finished cooling while we were down comes back healthy.
 	if rows, err := pg.LoadLLMHealth(); err == nil {
 		for _, h := range rows {
-			st := llmpool.State{Fails: h.Fails, Trips: h.Trips, LastError: h.LastError, LastAt: h.LastAt}
+			st := llmpool.State{Fails: h.Fails, Trips: h.Trips, LastError: h.LastError, LastAt: h.LastAt, RetryAfterMode: h.RetryAfterMode}
 			if h.OpenUntil != nil {
 				st.OpenUntil = *h.OpenUntil
 			}
@@ -69,6 +69,7 @@ func (s *Server) poolMember(p *db.LLMProfile, rank int) *llmpool.Member {
 		ID: p.ID, Name: p.Name, Model: p.Model, Format: p.Format,
 		Priority: p.Priority, Active: p.IsDefault, Rank: rank,
 		WindowTokens: cfg.CompactionWindow(), Prov: prov,
+		ErrorRules: cfg.ErrorRules,
 	}
 }
 
@@ -107,6 +108,7 @@ func (s *Server) poolChain(headID int64, headProv llm.Provider, headCfg agent.Co
 		ID: head.ID, Name: head.Name, Model: head.Model, Format: head.Format,
 		Priority: head.Priority, Active: head.IsDefault, Rank: llmpool.RankActive,
 		WindowTokens: headCfg.CompactionWindow(), Prov: headProv,
+		ErrorRules: headCfg.ErrorRules,
 	}}
 	for _, p := range profs {
 		if p.ID == headID {
@@ -167,12 +169,13 @@ type LLMPoolMemberStatus struct {
 	Active    bool   `json:"active"`   // is the globally-activated profile
 	Excluded  bool   `json:"excluded"` // pool_exclude — not a failover target
 	// Health: state is "ok" | "degraded" (failing but not tripped) | "tripped".
-	State        string `json:"state"`
-	Fails        int    `json:"fails"`
-	Trips        int    `json:"trips"`
-	CooldownSecs int    `json:"cooldown_secs"` // remaining cooling-off seconds; 0 = none
-	LastError    string `json:"last_error,omitempty"`
-	LastAt       string `json:"last_at,omitempty"`
+	State          string `json:"state"`
+	Fails          int    `json:"fails"`
+	Trips          int    `json:"trips"`
+	CooldownSecs   int    `json:"cooldown_secs"` // remaining cooling-off seconds; 0 = none
+	LastError      string `json:"last_error,omitempty"`
+	LastAt         string `json:"last_at,omitempty"`
+	RetryAfterMode string `json:"retry_after_mode,omitempty"`
 }
 
 // llmPoolStatus reports the whole picture for the LLM page: whether failover is
@@ -205,11 +208,12 @@ func (s *Server) llmPoolStatus() map[string]any {
 			ProfileID: i64s(p.ID), Name: p.Name, Model: p.Model, Format: p.Format,
 			Priority: p.Priority, Active: p.IsDefault, Excluded: p.PoolExclude,
 			State: "ok", Fails: st.Fails, Trips: st.Trips,
-			LastError: st.LastError,
+			LastError:      st.LastError,
+			RetryAfterMode: st.RetryAfterMode,
 		}
 		if st.Open() {
 			m.State = "tripped"
-			m.CooldownSecs = int(st.OpenUntil.Sub(now).Seconds()) + 1
+			m.CooldownSecs = max(0, int(st.OpenUntil.Sub(now).Seconds())+1)
 		} else if st.Fails > 0 {
 			m.State = "degraded"
 		}

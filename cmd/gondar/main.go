@@ -18,6 +18,7 @@ import (
 
 	"gondar/agent"
 	"gondar/config"
+	"gondar/reviewqueue"
 	"gondar/selfupdate"
 	"gondar/server"
 )
@@ -45,6 +46,16 @@ func main() {
 }
 
 func run() int {
+	if handled, err := reviewqueue.Internal(os.Args[1:]); handled {
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		return 0
+	}
+	if len(os.Args) > 1 && os.Args[1] == "review-worker" {
+		return runReviewWorker(os.Args[2:])
+	}
 	if len(os.Args) > 1 && os.Args[1] == "doctor" {
 		return runDoctor(os.Args[2:], os.Stdout, os.Stderr)
 	}
@@ -117,7 +128,7 @@ func run() int {
 		skillDir = abs
 	}
 	log.Printf("[config] skill 目录: %s", skillDir)
-	srv := server.New(ctx, mgr, skillDir, *dataDir, config.BaseDir())
+	srv := server.New(ctx, mgr, skillDir, *dataDir, config.KeyDir(), config.BaseDir())
 	defer srv.Close()
 	httpSrv := &http.Server{
 		Addr:              *addr,

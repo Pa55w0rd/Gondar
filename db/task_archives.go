@@ -586,6 +586,7 @@ func (d *DB) snapshotTaskArchive(taskID int64, llmRecords io.Writer) (*TaskArchi
 		args  []any
 	}{
 		{"tasks", `SELECT * FROM tasks WHERE id=$1`, []any{taskID}},
+		{"task_progress", `SELECT * FROM task_progress WHERE task_id=$1`, []any{strconv.FormatInt(taskID, 10)}},
 		{"agent_lessons", `SELECT * FROM agent_lessons WHERE task_id=$1 ORDER BY id`, []any{taskID}},
 		{"agent_lesson_reviews", `SELECT r.* FROM agent_lesson_reviews r JOIN agent_lessons l ON l.id=r.lesson_id WHERE l.task_id=$1 ORDER BY r.lesson_id,r.revision`, []any{taskID}},
 		{"daily_task_schedules", `SELECT * FROM daily_task_schedules WHERE source_task_id=$1 ORDER BY id`, []any{taskID}},

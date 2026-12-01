@@ -1869,9 +1869,10 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 	// would get wrong — legacy/partial clients that never send it stay streaming.
 	var body struct {
 		db.LLMProfile
-		APIKey        string `json:"api_key"`
-		Streaming     *bool  `json:"streaming"`
-		MaxConcurrent *int   `json:"max_concurrent"`
+		APIKey        string          `json:"api_key"`
+		Streaming     *bool           `json:"streaming"`
+		MaxConcurrent *int            `json:"max_concurrent"`
+		Retry         json.RawMessage `json:"retry"`
 	}
 	if err := decode(r, &body); err != nil {
 		writeErr(w, 400, err.Error())
@@ -1880,18 +1881,39 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 	p := body.LLMProfile
 	p.APIKey = body.APIKey
 	p.Streaming = body.Streaming == nil || *body.Streaming
-	if body.MaxConcurrent != nil {
-		p.MaxConcurrent = *body.MaxConcurrent
-	} else if p.ID > 0 {
-		// A legacy/partial client must not silently disable an existing cap.
-		prior, err := pg.ProfileByID(p.ID)
+	var prior *db.LLMProfile
+	if p.ID > 0 {
+		var err error
+		prior, err = pg.ProfileByID(p.ID)
 		if err != nil {
 			writeErr(w, 500, err.Error())
 			return
 		}
+	}
+	if body.MaxConcurrent != nil {
+		p.MaxConcurrent = *body.MaxConcurrent
+	} else if prior != nil {
+		// A legacy/partial client must not silently disable an existing cap.
+		p.MaxConcurrent = prior.MaxConcurrent
+	}
+	if len(body.Retry) == 0 {
 		if prior != nil {
-			p.MaxConcurrent = prior.MaxConcurrent
+			p.Retry = prior.Retry
 		}
+	} else {
+		if err := json.Unmarshal(body.Retry, &p.Retry); err != nil {
+			writeErr(w, 400, "重试配置无效："+err.Error())
+			return
+		}
+		var fields map[string]json.RawMessage
+		_ = json.Unmarshal(body.Retry, &fields)
+		if _, present := fields["error_rules"]; !present && prior != nil && strings.TrimSpace(string(body.Retry)) != "null" {
+			p.Retry.ErrorRules = prior.Retry.ErrorRules
+		}
+	}
+	if err := p.Retry.ErrorRules.Validate(); err != nil {
+		writeErr(w, 400, err.Error())
+		return
 	}
 	if p.MaxConcurrent < 0 || p.MaxConcurrent > 1024 {
 		writeErr(w, 400, "max_concurrent 必须为0–1024，0表示不限")
@@ -1948,8 +1970,22 @@ func (s *Server) pgSaveLLMRetryPolicy(w http.ResponseWriter, r *http.Request) {
 	if pg == nil {
 		return
 	}
-	var pol db.LLMRetryPolicy
-	if err := decode(r, &pol); err != nil {
+	var body struct {
+		db.LLMRetryPolicy
+		ErrorRules json.RawMessage `json:"error_rules"`
+	}
+	if err := decode(r, &body); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	pol := body.LLMRetryPolicy
+	if len(body.ErrorRules) == 0 {
+		pol.ErrorRules = pg.LLMRetryPolicy().ErrorRules
+	} else if err := json.Unmarshal(body.ErrorRules, &pol.ErrorRules); err != nil {
+		writeErr(w, 400, "HTTP 错误规则无效："+err.Error())
+		return
+	}
+	if err := pol.ErrorRules.Validate(); err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}

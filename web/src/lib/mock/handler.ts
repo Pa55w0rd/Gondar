@@ -260,6 +260,17 @@ function publicMockTask(task: Task): Task {
   return item;
 }
 
+function mockTaskMaxRounds(value: unknown): number | null {
+  if (value == null) return null;
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > 500) throw new Error("规划轮数无效");
+  return value;
+}
+
+function mockTaskTimeout(value: unknown): number {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0 || value > 2147483647) throw new Error("任务时限无效");
+  return value;
+}
+
 function mockArchiveTask(taskID: string): MockTaskArchive {
   const task = mockTasks.find((item) => item.id === taskID);
   if (!task) throw new Error("任务不存在");
@@ -1189,6 +1200,9 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       category_name: category?.name,
       description: String(b.description ?? "新任务"),
       goal: String(b.goal ?? ""),
+      max_rounds: mockTaskMaxRounds(b.max_rounds),
+      timeout_seconds: mockTaskTimeout(b.timeout_seconds ?? 0),
+      completion_mode: b.completion_mode === "continuous" ? "continuous" : "objective",
       status: "created",
       created_at: now.toISOString(),
       created_unix: Math.floor(now.getTime() / 1000),
@@ -1355,6 +1369,31 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     const task = mockTasks.find((item) => item.id === seg[1]);
     if (!task) throw new Error("任务不存在");
     return publicMockTask(task);
+  }
+  if (seg[0] === "tasks" && seg[2] === "execution" && seg.length === 3 && m === "PATCH") {
+    const task = mockTasks.find((item) => item.id === seg[1]);
+    if (!task) throw new Error("任务不存在");
+    if (!task.paused && !task.queued && !["paused", "done", "failed", "timeout"].includes(task.status)) throw new Error("请先暂停任务再修改执行设置");
+    const maxRounds = "max_rounds" in b ? mockTaskMaxRounds(b.max_rounds) : task.max_rounds;
+    const timeout = "timeout_seconds" in b ? mockTaskTimeout(b.timeout_seconds) : task.timeout_seconds;
+    task.max_rounds = maxRounds;
+    task.timeout_seconds = timeout;
+    if (b.completion_mode === "objective" || b.completion_mode === "continuous") task.completion_mode = b.completion_mode;
+    return publicMockTask(task);
+  }
+  if (seg[0] === "tasks" && seg[2] === "resume-timeout" && seg.length === 3 && m === "POST") {
+    const task = mockTasks.find((item) => item.id === seg[1]);
+    if (!task) throw new Error("任务不存在");
+    if (task.status !== "timeout" || task.paused || task.queued) throw new Error("仅未被人工暂停的超时任务可以继续");
+    const maxRounds = "max_rounds" in b ? mockTaskMaxRounds(b.max_rounds) : task.max_rounds;
+    const timeout = "timeout_seconds" in b ? mockTaskTimeout(b.timeout_seconds) : task.timeout_seconds;
+    task.max_rounds = maxRounds;
+    task.timeout_seconds = timeout;
+    task.status = "running";
+    task.paused = false;
+    task.completed_at = "";
+    task.completed_unix = 0;
+    return { id: task.id, queued: false, status: "running" };
   }
   if (seg[0] === "tasks" && seg.length === 2 && m === "PATCH") {
     const task = mockTasks.find((item) => item.id === seg[1]);

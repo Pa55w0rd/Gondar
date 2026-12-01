@@ -10,6 +10,7 @@ import { toast } from "sonner";
 
 import { StatusBadge } from "@/components/status-badge";
 import { TaskLLMProfileChain } from "@/components/task-llm-profile-chain";
+import { TaskTimeoutResumeDialog } from "@/components/task-timeout-resume-dialog";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import {
   AlertDialog,
@@ -426,6 +427,7 @@ function TaskDetailInner() {
             </Tooltip>
           )}
           </span>
+          {task.status === "timeout" && <TaskTimeoutResumeDialog task={task} onResumed={load} />}
           <Button size="sm" variant={controlVariant} onClick={togglePause} disabled={terminal}>
             {controlIcon}
             {controlLabel}

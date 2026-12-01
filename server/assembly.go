@@ -154,6 +154,7 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 			// once here — this closure is rebuilt per run, so the captured value always
 			// belongs to this run.
 			extra = append(extra, meterSkillTool(reg.Tool(), pg, reg, a.Key, agent.RunInfoFrom(ctx)))
+			extra = append(extra, searchVisibleSkills(reg))
 		}
 
 		// host tools (traffic / orchestration / custom) — added to every agent's base;
@@ -188,28 +189,9 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 			UnlockSkill: unlockSkill,
 		}
 		if reg != nil {
-			var index strings.Builder
-			index.WriteString("\n\n**本角色当前可用技能速查**：按任务与真实证据选择相关项，再用Skill加载；目录仅作索引，不代表步骤已经执行。")
-			budget := 1600
-			namesOnly := false
-			for _, entry := range reg.List() {
-				desc := strings.Join(strings.Fields(entry.Description), " ")
-				runes := []rune(desc)
-				if len(runes) > 100 {
-					desc = string(runes[:100]) + "…"
-				}
-				line := "\n- " + entry.Name
-				if !namesOnly && len([]rune(line+"："+desc)) > budget {
-					namesOnly = true
-				}
-				if !namesOnly {
-					line += "：" + desc
-				}
-				index.WriteString(line)
-				budget -= len([]rune(line))
-			}
-			def.SkillGuidance = index.String()
+			def.SkillGuidance, def.SkillVisibility = agent.RenderSkillIndex(reg.List(), 1600)
 		}
+		def.RecordAssembly = skillAssemblyRecorder(ctx, pg, agent.RunInfoFrom(ctx), a.Key)
 		return extra, def, cleanup
 	}
 }

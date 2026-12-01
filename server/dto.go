@@ -64,6 +64,7 @@ type TaskDTO struct {
 	CompletionMode     string             `json:"completion_mode"`
 	AssetContextMode   string             `json:"asset_context_mode"`
 	TimeoutSeconds     int                `json:"timeout_seconds"`
+	MaxRounds          *int               `json:"max_rounds"`
 	PlannerWait        json.RawMessage    `json:"planner_wait,omitempty"`
 }
 
@@ -142,7 +143,7 @@ func taskDTO(t *Task, status string) TaskDTO {
 		SourceTaskIDs:      sourceIDs,
 		CompanyIDs:         lifecycle.CompanyIDs,
 		CoverageEnabled:    t.CoverageEnabled,
-		CompletionMode:     lifecycle.CompletionMode, TimeoutSeconds: lifecycle.TimeoutSeconds,
+		CompletionMode:     lifecycle.CompletionMode, TimeoutSeconds: lifecycle.TimeoutSeconds, MaxRounds: lifecycle.MaxRounds,
 		AssetContextMode: lifecycle.AssetContextMode,
 		PlannerWait:      plannerWait,
 	}

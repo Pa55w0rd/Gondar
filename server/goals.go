@@ -126,6 +126,12 @@ func (s *Server) admitPausedTask(t *Task) (queued bool, err error) {
 }
 
 func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, requireContinuous bool) (queued bool, err error) {
+	return s.admitTaskWithRequirements(t, mode, requirePaused, requireContinuous, nil)
+}
+
+// timeoutPatch is supplied only by the explicit human timeout-resume endpoint.
+// The scheduler and ordinary paused-task resume never reset this run's budget.
+func (s *Server) admitTaskWithRequirements(t *Task, mode string, requirePaused, requireContinuous bool, timeoutPatch *db.TaskExecutionPatch) (queued bool, err error) {
 	if t == nil {
 		return false, fmt.Errorf("task not found")
 	}
@@ -146,8 +152,11 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, requireConti
 	}
 	defer s.engine.decInflight(t.ID)
 	lifecycle := t.lifecycleSnapshot()
-	if (requirePaused || requireContinuous) && s.engine.inflightCount(t.ID) > 1 {
+	if (requirePaused || requireContinuous || timeoutPatch != nil) && s.engine.inflightCount(t.ID) > 1 {
 		return false, fmt.Errorf("旧执行仍在收尾，请等待停止后继续")
+	}
+	if timeoutPatch != nil && (lifecycle.Status != "timeout" || lifecycle.Paused || lifecycle.Queued) {
+		return false, fmt.Errorf("仅未被人工暂停的超时任务可以继续，任务可能已受理")
 	}
 	if requireContinuous {
 		if lifecycle.CompletionMode != db.CompletionContinuous {
@@ -217,7 +226,11 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, requireConti
 	if wasTerminal {
 		status = "running"
 	}
-	if err := s.m.applyTaskAdmission(t.ID, lifecycle.Status, status, shouldQueue, mode, wasQueued, requireContinuous); err != nil {
+	var patches []taskAdmissionPatch
+	if timeoutPatch != nil {
+		patches = append(patches, taskAdmissionPatch{TimeoutOnly: true, Execution: *timeoutPatch})
+	}
+	if err := s.m.applyTaskAdmission(t.ID, lifecycle.Status, status, shouldQueue, mode, wasQueued, requireContinuous, patches...); err != nil {
 		if !engineWasPaused && !wasPaused && !wasQueued {
 			s.engine.Resume(t)
 		}

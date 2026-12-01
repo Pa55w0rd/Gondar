@@ -18,7 +18,7 @@ services:
 
   gondar:
     # 默认拉取 Docker Hub 正式镜像；可通过 GONDAR_IMAGE 和 GONDAR_TAG 覆盖。
-    image: ${GONDAR_IMAGE:-pa55w0rd01/gondar}:${GONDAR_TAG:-0.4.3}
+    image: ${GONDAR_IMAGE:-pa55w0rd01/gondar}:${GONDAR_TAG:-0.4.4}
     depends_on:
       postgres:
         condition: service_healthy
@@ -31,6 +31,7 @@ services:
       GONDAR_LLM_BASE_URL: ${GONDAR_LLM_BASE_URL:-}
       GONDAR_LLM_PROXY: ${GONDAR_LLM_PROXY:-}
       GONDAR_INSTALLER_DISABLED: ${GONDAR_INSTALLER_DISABLED:-0}
+      GONDAR_KEY_DIR: /app/keys
     ports:
       - "127.0.0.1:8787:8787"
       - "127.0.0.1:8788:8788"
@@ -38,9 +39,11 @@ services:
       # agent 才能收到 reverse shell。示例(解除注释并按需改):
       # - "4444-4450:4444-4450"
     volumes:
-      # 把数据目录（含 jwt.key、SQLite 等）绑定到项目根目录的 data/，
+      # 把工作区和附件绑定到项目根目录的 data/，
       # 方便在宿主机直接查看/备份，容器重建也不丢。
       - ./data:/app/data
+      # JWT密钥单独持久化，不放在可浏览工作区。
+      - keys:/app/keys
       # 把项目根目录的 skills 挂进容器（覆盖镜像内置的 /app/skills）；
       # 改 skill 无需重建镜像，容器读的就是宿主机这份。
       - ./skills:/app/skills
@@ -52,3 +55,4 @@ services:
 volumes:
   pgdata:
   tools:
+  keys:

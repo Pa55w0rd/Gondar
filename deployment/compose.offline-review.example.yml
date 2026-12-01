@@ -1,0 +1,30 @@
+# 可选示例，未接入主compose；仅管理员明确启用offline-review profile时启动。
+services:
+  offline-review-worker:
+    profiles: [offline-review]
+    image: ${GONDAR_REVIEW_IMAGE:-pa55w0rd01/gondar:latest}
+    entrypoint: [/app/gondar, review-worker]
+    command: [--config, /etc/gondar-review/worker.json]
+    user: "0:0"
+    network_mode: none
+    read_only: true
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    cap_add: [SETUID, SETGID, CHOWN, DAC_OVERRIDE, FOWNER, KILL]
+    pids_limit: 64
+    mem_limit: 1g
+    cpus: 1.0
+    ulimits:
+      nofile: {soft: 256, hard: 256}
+    volumes:
+      - offline-review-queue:/queue
+      - ./review-worker.example.json:/etc/gondar-review/worker.json:ro
+      - ./offline-review-cli:/opt/offline-review/cli:ro
+      # 本地模型确有需要时再加只读目录；不能挂业务data、JWT、模型key或Docker socket。
+      # - ./offline-model:/models:ro
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,mode=0700,size=16m
+    restart: "no"
+
+volumes:
+  offline-review-queue:

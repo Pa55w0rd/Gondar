@@ -50,6 +50,7 @@ import { StatusBadge } from "@/components/status-badge";
 import { TablePagination } from "@/components/table-pagination";
 import { TaskLLMProfileChain } from "@/components/task-llm-profile-chain";
 import { TaskTemplateControls } from "@/components/task-template-controls";
+import { TaskTimeoutResumeDialog } from "@/components/task-timeout-resume-dialog";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -121,6 +122,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { api } from "@/lib/api";
+import { parseTaskMaxRounds } from "@/lib/task-rounds";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { type SortDirection, useStoredSortPreference } from "@/lib/sort-preference";
 import type {
@@ -972,6 +974,7 @@ export default function TasksPage() {
                       nowSec={task.status === "running" ? nowSec : 0}
                       onDelete={deleteTask}
                       onControl={controlTask}
+                      onResumed={load}
                       onRename={renameTask}
                       onTogglePinned={toggleTaskPinned}
                       onArchive={queueTaskArchive}
@@ -1045,6 +1048,7 @@ export default function TasksPage() {
                       nowSec={task.status === "running" ? nowSec : 0}
                       onDelete={deleteTask}
                       onControl={controlTask}
+                      onResumed={load}
                       onRename={renameTask}
                       onTogglePinned={toggleTaskPinned}
                       onArchive={queueTaskArchive}
@@ -1221,6 +1225,7 @@ const TaskRow = React.memo(function TaskRow({
   nowSec,
   onDelete,
   onControl,
+  onResumed,
   onRename,
   onTogglePinned,
   onArchive,
@@ -1231,6 +1236,7 @@ const TaskRow = React.memo(function TaskRow({
   nowSec: number;
   onDelete: (id: string, options: DeleteTaskOptions) => Promise<void>;
   onControl: (id: string, action: "pause" | "resume") => Promise<void>;
+  onResumed: () => void;
   onRename: (task: Task, name: string) => Promise<void>;
   onTogglePinned: (task: Task) => Promise<void>;
   onArchive: (task: Task) => Promise<void>;
@@ -1363,7 +1369,7 @@ const TaskRow = React.memo(function TaskRow({
               <EyeIcon />
             </Link>
           </Button>
-          <TaskControlButton task={task} onControl={onControl} />
+          <TaskControlButton task={task} onControl={onControl} onResumed={onResumed} />
           <TaskPinAction task={task} onTogglePinned={onTogglePinned} />
           <TaskArchiveAction task={task} onArchive={onArchive} />
           <DeleteTaskDialog task={task} onDelete={onDelete} />
@@ -1381,6 +1387,7 @@ function TaskMobileCard({
   nowSec,
   onDelete,
   onControl,
+  onResumed,
   onRename,
   onTogglePinned,
   onArchive,
@@ -1391,6 +1398,7 @@ function TaskMobileCard({
   nowSec: number;
   onDelete: (id: string, options: DeleteTaskOptions) => Promise<void>;
   onControl: (id: string, action: "pause" | "resume") => Promise<void>;
+  onResumed: () => void;
   onRename: (task: Task, name: string) => Promise<void>;
   onTogglePinned: (task: Task) => Promise<void>;
   onArchive: (task: Task) => Promise<void>;
@@ -1473,7 +1481,7 @@ function TaskMobileCard({
             <EyeIcon />
           </Link>
         </Button>
-        <TaskControlButton task={task} onControl={onControl} />
+        <TaskControlButton task={task} onControl={onControl} onResumed={onResumed} />
         <TaskPinAction task={task} onTogglePinned={onTogglePinned} />
         <TaskArchiveAction task={task} onArchive={onArchive} />
         <DeleteTaskDialog task={task} onDelete={onDelete} />
@@ -1625,11 +1633,16 @@ function taskControlIcon(pending: boolean, action: "pause" | "resume" | null) {
 function TaskControlButton({
   task,
   onControl,
+  onResumed,
 }: {
   task: Task;
   onControl: (id: string, action: "pause" | "resume") => Promise<void>;
+  onResumed: () => void;
 }) {
   const [pending, setPending] = React.useState(false);
+  if (task.status === "timeout" && !task.paused) {
+    return <TaskTimeoutResumeDialog task={task} onResumed={onResumed} compact />;
+  }
   const action = taskControlAction(task.status);
   const label = action === "resume" ? "继续任务" : "暂停任务";
   return (
@@ -3274,6 +3287,7 @@ function CreateTaskSheet({
   const [llmProfileIDs, setLLMProfileIDs] = React.useState<string[]>([]);
   const [creating, setCreating] = React.useState(false);
   const [timeoutMin, setTimeoutMin] = React.useState(""); // 任务级超时(分钟);空/0 = 不限时
+  const [maxRounds, setMaxRounds] = React.useState("");
 	const [completionMode,setCompletionMode]=React.useState<"objective"|"continuous">("continuous");
   const [heartbeatMin, setHeartbeatMin] = React.useState("10"); // planner 心跳(分钟);默认10,下限10(与后端一致)
   const [seedFirstIntent, setSeedFirstIntent] = React.useState(false); // 简短单步骤优先下发种子意图，复杂说明仍规划；默认关闭
@@ -3351,6 +3365,7 @@ function CreateTaskSheet({
     setCreating(true);
     try {
       const timeoutSec = Math.max(0, Math.floor(Number(timeoutMin) || 0)) * 60;
+      const roundLimit = parseTaskMaxRounds(maxRounds);
       const heartbeatSec = Math.max(10, Math.floor(Number(heartbeatMin) || 10)) * 60; // 下限 10min，与后端归一一致
       await api.createTask({
         name: name.trim(),
@@ -3361,6 +3376,7 @@ function CreateTaskSheet({
         sourceTaskIds: sourceTaskIDs,
         companyIds: companyIDs,
         timeoutSeconds: timeoutSec,
+        maxRounds: roundLimit,
 		completionMode,
         seedFirstIntent,
         planHeartbeatSeconds: heartbeatSec,
@@ -3383,6 +3399,7 @@ function CreateTaskSheet({
       setCompanyIDs([]);
       setLLMProfileIDs([]);
       setTimeoutMin("");
+      setMaxRounds("");
 	  setCompletionMode("continuous");
       setHeartbeatMin("10");
       setSeedFirstIntent(false);
@@ -3538,8 +3555,9 @@ function CreateTaskSheet({
             <Field>
               <FieldLabel htmlFor="task-auth-url">目标登录凭据（可选）</FieldLabel>
               <div className="grid gap-2">
-                <label className="flex items-center gap-2 text-sm">
+                <label htmlFor="task-auth-enabled" className="flex items-center gap-2 text-sm">
                   <Checkbox
+                    id="task-auth-enabled"
                     checked={authCfg.enabled}
                     onCheckedChange={(v) => setAuthCfg((c) => ({ ...c, enabled: !!v }))}
                   />
@@ -3673,6 +3691,11 @@ function CreateTaskSheet({
                   <p className="text-muted-foreground text-xs">
                     到点后触发优雅收尾（各 agent 写回 + planner 终局判定），任务进入 timeout 终态。
                   </p>
+                </div>
+                <div className="grid gap-2">
+                  <Label htmlFor="max-rounds">规划轮数上限（可选）</Label>
+                  <Input id="max-rounds" type="number" min={0} max={500} step={1} className="w-40" placeholder="留空继承全局" value={maxRounds} onChange={(e) => setMaxRounds(e.target.value)} />
+                  <p className="text-muted-foreground text-xs">留空继承全局，0不限轮数，1至500指定每次运行上限。人工继续后重新计数，历史活动保留；无进展与故障保护仍有效。</p>
                 </div>
                 <div className="grid gap-2">
                   <Label htmlFor="heartbeat-min">planner 心跳（分钟）</Label>

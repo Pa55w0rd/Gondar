@@ -16,6 +16,7 @@ import (
 	"github.com/Autumn-27/norma/transcript"
 	"gondar/agent"
 	"gondar/db"
+	"gondar/llmerrors"
 	"gondar/llmrec"
 )
 
@@ -96,7 +97,8 @@ type taskLLMSelection struct {
 	provider  llm.Provider
 	// retry 是这次选中的配置解析出来的重试参数(profile 覆盖 → 全局策略 → 内置默认)。
 	// 同 provider 安全窗口重试按它走,所以换了 profile 就换一套重试节奏。
-	retry agent.RetryConfig
+	retry      agent.RetryConfig
+	errorRules llmerrors.Rules
 }
 
 type taskLLMStreamHooks struct {
@@ -112,6 +114,10 @@ type taskLLMStreamHooks struct {
 	//
 	// nil = 不支持降级（此时 2013 会照常冒泡）。
 	withoutThinking func() (llm.Provider, error)
+	// HTTP failover is local to this logical call. It never marks temporary
+	// failures as quota exhaustion or advances the task's persisted cursor.
+	fallback func(taskLLMSelection, map[int64]bool) (taskLLMSelection, bool, error)
+	health   func(taskLLMSelection, error)
 }
 
 // current resolves the provider this role runs on, by precedence:
@@ -125,7 +131,7 @@ func (r *taskLLMRuntime) current() (taskLLMSelection, error) {
 	// 的 DB 读。profile 失效（被删/无 key）→ 落回下面的原链继续跑，不硬失败。
 	if r.pin > 0 {
 		if prov, cfg, ok := r.s.providerForProfile(r.pin); ok {
-			return taskLLMSelection{provider: prov, retry: cfg.Retry}, nil
+			return taskLLMSelection{provider: prov, retry: cfg.Retry, errorRules: cfg.ErrorRules}, nil
 		}
 	}
 	taskNum, err := parseTaskID(r.taskID)
@@ -143,7 +149,7 @@ func (r *taskLLMRuntime) current() (taskLLMSelection, error) {
 	t, _ := r.s.m.Task(r.taskID)
 	sel := taskLLMSelection{task: t, revision: pt.LLMChainRevision}
 	if prov, cfg, ok := r.s.agentBindingProvider(r.agentKey); ok {
-		sel.provider, sel.retry = prov, cfg.Retry
+		sel.provider, sel.retry, sel.errorRules = prov, cfg.Retry, cfg.ErrorRules
 		return sel, nil
 	}
 	if len(pt.LLMProfileIDs) > 0 {
@@ -155,14 +161,14 @@ func (r *taskLLMRuntime) current() (taskLLMSelection, error) {
 		if !ok {
 			return sel, fmt.Errorf("LLM profile #%d is missing or invalid", sel.profileID)
 		}
-		sel.provider, sel.retry = prov, cfg.Retry
+		sel.provider, sel.retry, sel.errorRules = prov, cfg.Retry, cfg.ErrorRules
 		return sel, nil
 	}
 	prov, cfg, ok := r.s.globalProvider()
 	if !ok {
 		return sel, fmt.Errorf("task %s has no available fallback LLM provider", r.taskID)
 	}
-	sel.provider, sel.retry = prov, cfg.Retry
+	sel.provider, sel.retry, sel.errorRules = prov, cfg.Retry, cfg.ErrorRules
 	return sel, nil
 }
 
@@ -243,7 +249,112 @@ func (r *taskLLMRuntime) streamHooks() taskLLMStreamHooks {
 			r.s.emitTaskLLMTransition(selection.task, transition, cause)
 		},
 		withoutThinking: r.withoutThinking,
+		fallback:        r.httpFallback,
+		health: func(selection taskLLMSelection, cause error) {
+			if selection.profileID <= 0 || r.s.llmHealth == nil {
+				return
+			}
+			if cause == nil {
+				r.s.llmHealth.Pass(selection.profileID)
+				return
+			}
+			status := llmerrors.StatusOf(cause)
+			hard := status == 401 || status == 402 || status == 403 || status == 404
+			r.s.llmHealth.Trip(selection.profileID, cause.Error(), hard)
+		},
 	}
+}
+
+func (r *taskLLMRuntime) httpFallback(selection taskLLMSelection, tried map[int64]bool) (taskLLMSelection, bool, error) {
+	taskNum, err := parseTaskID(r.taskID)
+	if err != nil {
+		return taskLLMSelection{}, false, err
+	}
+	pt, err := r.s.m.pg.GetTask(taskNum)
+	if err != nil || pt == nil {
+		return taskLLMSelection{}, false, err
+	}
+	if pt.LLMChainRevision != selection.revision {
+		return taskLLMSelection{}, false, nil // the request cannot reuse a replaced chain
+	}
+	chain, err := r.s.m.pg.TaskLLMProfiles(taskNum)
+	if err != nil {
+		return taskLLMSelection{}, false, err
+	}
+	after := false
+	for _, entry := range chain {
+		if entry.ProfileID == selection.profileID {
+			after = true
+			continue
+		}
+		if !after || tried[entry.ProfileID] || entry.Status != "ready" || (r.s.llmHealth != nil && r.s.llmHealth.IsOpen(entry.ProfileID)) {
+			continue
+		}
+		profile, err := r.s.m.pg.ProfileByID(entry.ProfileID)
+		if err != nil {
+			return taskLLMSelection{}, false, err
+		}
+		if profile == nil || profile.PoolExclude || profile.APIKey == "" {
+			continue
+		}
+		prov, cfg, ok := r.s.providerForProfile(entry.ProfileID)
+		if !ok {
+			continue
+		}
+		return taskLLMSelection{task: selection.task, profileID: entry.ProfileID, revision: selection.revision, provider: prov, retry: cfg.Retry, errorRules: cfg.ErrorRules}, true, nil
+	}
+	return taskLLMSelection{}, false, nil
+}
+
+func taskMatchesHTTPRule(selection taskLLMSelection, err error) bool {
+	_, matched := selection.errorRules.Match(llmerrors.StatusOf(err))
+	return matched || errors.Is(err, llmerrors.ErrRejected)
+}
+
+// routeTaskHTTPFailure returns a per-call fallback or a terminal router error.
+// The old persistent quota path remains in the callers for unmatched failures.
+func routeTaskHTTPFailure(ctx context.Context, taskID string, selection taskLLMSelection, hooks taskLLMStreamHooks, tried map[int64]bool, cause error, committed, localFallback bool) (*taskLLMSelection, bool, error) {
+	if llmerrors.Cancelled(ctx, cause) {
+		if ctx.Err() != nil {
+			return nil, true, ctx.Err()
+		}
+		return nil, true, cause
+	}
+	status := llmerrors.StatusOf(cause)
+	action, matched := selection.errorRules.Match(status)
+	serverCooling := errors.Is(cause, llmerrors.ErrCooling)
+	if hooks.health != nil && !serverCooling && (matched || status == 401 || status == 403) {
+		hooks.health(selection, cause)
+	}
+	if errors.Is(cause, llmerrors.ErrRejected) || (matched && action == llmerrors.Reject) {
+		return nil, true, &taskLLMError{taskID: taskID, cause: llmerrors.Rejected(cause)}
+	}
+	if !matched && !localFallback && !serverCooling {
+		return nil, false, nil
+	}
+	if !committed && selection.profileID > 0 && hooks.fallback != nil && (matched || serverCooling || isQuotaExhaustedError(cause)) {
+		if localFallback && isQuotaExhaustedError(cause) && hooks.exhaust != nil {
+			// An actual quota failure of a temporary fallback is still factual;
+			// only its own entry may be marked. Ignore the persisted head cursor.
+			transition, err := hooks.exhaust(selection, cause)
+			if err != nil {
+				return nil, true, &taskLLMError{taskID: taskID, cause: fmt.Errorf("mark fallback quota exhausted: %w", err)}
+			}
+			if transition.Advanced && !transition.Stale && hooks.transition != nil {
+				hooks.transition(selection, transition, cause)
+			}
+		}
+		next, ok, err := hooks.fallback(selection, tried)
+		if err != nil {
+			return nil, true, &taskLLMError{taskID: taskID, cause: fmt.Errorf("resolve HTTP fallback after %v: %w", cause, err)}
+		}
+		if ok && !tried[next.profileID] {
+			return &next, true, nil
+		}
+	}
+	// Do not let intent-level retries override reject, replay emitted content,
+	// or multiply a configured HTTP retry budget after this call's chain ends.
+	return nil, true, &taskLLMError{taskID: taskID, cause: cause}
 }
 
 // configForSelection 解析 selection 对应的 LLM 配置（与 current() 的优先级一致）。
@@ -322,11 +433,20 @@ func completeTaskLLM(ctx context.Context, taskID string, req llm.CompletionReque
 	// thinking 降级只做一次（与 streamTaskLLM 同理，见 thinking_fallback.go）。
 	// 降级是【换 provider】而不是改请求——thinking 参数在 provider 配置层。
 	downgradedProv, thinkingDowngraded := llm.Provider(nil), false
+	tried := map[int64]bool{}
+	var fallback *taskLLMSelection
+	localFallback := false
 	for {
-		selection, err := hooks.current()
+		selection, err := taskLLMSelection{}, error(nil)
+		if fallback != nil {
+			selection, fallback = *fallback, nil
+		} else {
+			selection, err = hooks.current()
+		}
 		if err != nil {
 			return llm.Message{}, "", llm.Usage{}, err
 		}
+		tried[selection.profileID] = true
 		var (
 			msg     llm.Message
 			sr      string
@@ -343,7 +463,7 @@ func completeTaskLLM(ctx context.Context, taskID string, req llm.CompletionReque
 			}
 			msg, sr, usage, callErr = prov.Complete(ctx, req)
 			// 模型拒收 thinking 参数 → 换一个不发 thinking 的 provider 重试一次。
-			if callErr != nil && !thinkingDowngraded && ctx.Err() == nil &&
+			if callErr != nil && !localFallback && !thinkingDowngraded && ctx.Err() == nil && !taskMatchesHTTPRule(selection, callErr) &&
 				hooks.withoutThinking != nil && isThinkingRejected(callErr) {
 				alt, altErr := hooks.withoutThinking()
 				if altErr == nil {
@@ -355,7 +475,7 @@ func completeTaskLLM(ctx context.Context, taskID string, req llm.CompletionReque
 				log.Printf("[task-llm] task %s 模型拒收 thinking 参数,但无法降级(%v),按原错误处理", taskID, altErr)
 			}
 			if callErr != nil && ctx.Err() == nil &&
-				attempt < retries && isRetryableStreamError(callErr) {
+				attempt < retries && !taskMatchesHTTPRule(selection, callErr) && isRetryableStreamError(callErr) {
 				backoff := backoffOf(attempt)
 				log.Printf("[task-llm] task %s 非流式调用失败,%v 后同 provider 重试 (%d/%d): %v",
 					taskID, backoff, attempt+1, retries, callErr)
@@ -367,7 +487,19 @@ func completeTaskLLM(ctx context.Context, taskID string, req llm.CompletionReque
 			break
 		}
 		if callErr == nil {
+			if hooks.health != nil {
+				hooks.health(selection, nil)
+			}
 			return msg, sr, usage, nil
+		}
+		next, handled, terminal := routeTaskHTTPFailure(ctx, taskID, selection, hooks, tried, callErr, false, localFallback)
+		if handled {
+			if next == nil {
+				return msg, sr, usage, terminal
+			}
+			fallback, localFallback = next, true
+			downgradedProv, thinkingDowngraded = nil, false
+			continue
 		}
 		// profileID=0: 显式链已被清空;非额度错误:透传。二者都不改任务 failover 状态。
 		if selection.profileID == 0 || !isQuotaExhaustedError(callErr) {
@@ -394,12 +526,21 @@ func streamTaskLLM(ctx context.Context, taskID string, req llm.CompletionRequest
 		// （换 profile 之后用的也是这一份）。
 		cur := req
 		downgradedProv, thinkingDowngraded := llm.Provider(nil), false
+		tried := map[int64]bool{}
+		var fallback *taskLLMSelection
+		localFallback := false
 		for {
-			selection, err := hooks.current()
+			selection, err := taskLLMSelection{}, error(nil)
+			if fallback != nil {
+				selection, fallback = *fallback, nil
+			} else {
+				selection, err = hooks.current()
+			}
 			if err != nil {
 				yield(llm.StreamEvent{}, err)
 				return
 			}
+			tried[selection.profileID] = true
 			committed := false
 			var pending []llm.StreamEvent
 			var streamErr error
@@ -451,7 +592,7 @@ func streamTaskLLM(ctx context.Context, taskID string, req llm.CompletionRequest
 				//
 				// 只降级一次：换 provider 后再报同样的错，说明不是这个原因，
 				// 继续重试只是浪费。
-				if streamErr != nil && !committed && !thinkingDowngraded &&
+				if streamErr != nil && !committed && !localFallback && !thinkingDowngraded && !taskMatchesHTTPRule(selection, streamErr) &&
 					ctx.Err() == nil && hooks.withoutThinking != nil && isThinkingRejected(streamErr) {
 					alt, altErr := hooks.withoutThinking()
 					if altErr == nil {
@@ -463,7 +604,7 @@ func streamTaskLLM(ctx context.Context, taskID string, req llm.CompletionRequest
 					log.Printf("[task-llm] task %s 模型拒收 thinking 参数,但无法降级(%v),按原错误处理", taskID, altErr)
 				}
 				if streamErr != nil && !committed && ctx.Err() == nil &&
-					attempt < retries && isRetryableStreamError(streamErr) {
+					attempt < retries && !taskMatchesHTTPRule(selection, streamErr) && isRetryableStreamError(streamErr) {
 					backoff := backoffOf(attempt)
 					log.Printf("[task-llm] task %s 提交前流失败,%v 后同 provider 重试 (%d/%d): %v",
 						taskID, backoff, attempt+1, retries, streamErr)
@@ -475,12 +616,32 @@ func streamTaskLLM(ctx context.Context, taskID string, req llm.CompletionRequest
 				break
 			}
 			if streamErr == nil {
+				if hooks.health != nil {
+					hooks.health(selection, nil)
+				}
 				for _, buffered := range pending {
 					if !yield(buffered, nil) {
 						return
 					}
 				}
 				return
+			}
+			next, handled, terminal := routeTaskHTTPFailure(ctx, taskID, selection, hooks, tried, streamErr, committed, localFallback)
+			if handled {
+				if next == nil {
+					// This attempt is terminal: preserve its buffered accounting
+					// metadata without replaying it or fabricating a completion.
+					for _, buffered := range pending {
+						if !yield(buffered, nil) {
+							return
+						}
+					}
+					yield(llm.StreamEvent{}, terminal)
+					return
+				}
+				fallback, localFallback = next, true
+				downgradedProv, thinkingDowngraded = nil, false
+				continue
 			}
 			// profileID=0 means the explicit chain was cleared while this stable task
 			// bundle was still in use. Agent/global fallback errors follow the legacy
@@ -568,6 +729,10 @@ func sameProviderRetryPolicy(r agent.RetryConfig) (retries int, backoff func(int
 func isRetryableStreamError(err error) bool {
 	if err == nil {
 		return false
+	}
+	var httpFailure *llm.HTTPError
+	if errors.As(err, &httpFailure) || errors.Is(err, llmerrors.ErrRejected) || errors.Is(err, llmerrors.ErrCooling) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false // HTTP establishment attempts have already been spent by the SDK
 	}
 	if errors.Is(err, agent.ErrModelCallTimeout) || errors.Is(err, agent.ErrTaskBudgetExpired) {
 		return false
@@ -760,6 +925,7 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 		compactor.SetMaxDuration(time.Duration(secs) * time.Second)
 	}
 	compactor.SetMaxBlockMembers(s.m.CompactionMaxMembers())
+	compactor.SetContextWindow(compactorRuntime.CompactionWindow())
 	pl.SetCompactor(compactor)
 	main := agent.NewMainAgent(mainRuntime, "task-router", s.m.dir, tx, mainRuntime.CompactionWindow(), s.agentMaxTurns("mainagent"))
 	main.SetFindingRecorder(s.evidenceStore())

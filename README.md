@@ -6,7 +6,7 @@ Gondar 是从 **ARTEX 开源代码二次开发**而来的个人实验项目。�
 
 本项目从 **0.1** 重新编号。这是版本命名调整，不是回滚代码或删除此前的修改。公开仓库以源码快照建立首次提交，之前的维护历史与标签保存在本地；首次提交的作者身份不改变上游代码的版权归属。
 
-当前维护版本为 **0.4.3**，增加已保存证据的自动复核与报告交付，校验附件 ZIP 导出，保护 MCP 凭据，并修复特殊文件归档和附件并发配额检查。详见 [更新说明](RELEASE_NOTES.md)和[0.4.3 详细说明](docs/0.4.3-changes.md)。
+当前维护版本为 **0.4.4**，修复模型重试与超时、规划续接计数、证据保存和报告导出的接缝，增加覆盖与交付质量摘要、按需技能检索和可选离线证据复核。持续挖掘、默认 AI 复核、防空转及故障保护继续保留。详见[更新说明](RELEASE_NOTES.md)和[0.4.4 详细说明](docs/0.4.4-changes.md)。
 
 ## 来源与版权
 
@@ -31,7 +31,7 @@ Gondar 是从 **ARTEX 开源代码二次开发**而来的个人实验项目。�
 
 ## Docker 部署
 
-Docker Hub 镜像为 [pa55w0rd01/gondar](https://hub.docker.com/r/pa55w0rd01/gondar)，维护版本使用 `0.4.3` 标签，`latest` 指向最新发行版。发布状态、实际平台与固定镜像摘要见 [Releases](https://github.com/Pa55w0rd/Gondar/releases/tag/v0.4.3)。
+Docker Hub 镜像为 [pa55w0rd01/gondar](https://hub.docker.com/r/pa55w0rd01/gondar)，维护版本使用 `0.4.4` 标签，`latest` 指向最新发行版。发布状态、实际平台与固定镜像摘要见 [Releases](https://github.com/Pa55w0rd/Gondar/releases/tag/v0.4.4)。
 
 ```bash
 git clone https://github.com/Pa55w0rd/Gondar.git
@@ -44,7 +44,7 @@ docker compose up -d
 
 默认页面为 [http://127.0.0.1:8787](http://127.0.0.1:8787)，代理端口为 `8788`，仅绑定本机；已有本地独立部署使用 `18787 / 18788`，以实际端口映射为准。首次访问设置密码，用户名 `Gondar`。需要对外服务时自行配置反向代理和访问控制。
 
-数据库、`data`和`tools`卷用于持久化，停止服务可执行`docker compose stop`；备份时同时保留数据库、数据目录、工具卷和私有`.env`，不要用`down -v`删除数据。容器中的“宿主环境”指当前容器，安装不会自动装到物理宿主机；APT系统包重建后的保留情况需另核。
+数据库、`data`、`tools`和独立`keys`卷用于持久化，停止服务可执行`docker compose stop`；备份时同时保留数据库、数据目录、工具卷、密钥和私有`.env`，不要用`down -v`删除数据。已有实例应用新模板前，先按[密钥目录说明](deployment/JWT-KEY-DIRECTORY.md)保留同一密钥。容器中的“宿主环境”指当前容器，安装不会自动装到物理宿主机；APT系统包重建后的保留情况需另核。
 
 ## install.sh 安装入口
 
@@ -57,10 +57,10 @@ docker compose up -d
 bash ./install.sh --verify-only --version=latest -y
 
 # 二进制模式：安装程序、PostgreSQL和systemd服务，首次启动后在页面设置密码。
-sudo bash ./install.sh --mode=binary --version=v0.4.3 -y
+sudo bash ./install.sh --mode=binary --version=v0.4.4 -y
 
 # Docker模式：使用Releases部署说明中公布并核对过的完整镜像摘要。
-sudo bash ./install.sh --mode=docker --version=v0.4.3 \
+sudo bash ./install.sh --mode=docker --version=v0.4.4 \
   --image='pa55w0rd01/gondar@sha256:在此填入Releases公布的完整摘要' -y
 ```
 
@@ -83,7 +83,7 @@ Docker中使用应用内更新时，程序替换发生在当前容器可写层�
 ```bash
 git clone https://github.com/Pa55w0rd/Gondar.git
 cd Gondar
-GONDAR_BUILD_VERSION=0.4.3 GONDAR_OUTPUT=dist/amd64/gondar ./build.sh --target linux/amd64
+GONDAR_BUILD_VERSION=0.4.4 GONDAR_OUTPUT=dist/amd64/gondar ./build.sh --target linux/amd64
 docker build -t gondar:local .
 cp .env.example .env
 # 将 .env 的 GONDAR_IMAGE 改为 gondar、GONDAR_TAG 改为 local，并配置数据库密码：

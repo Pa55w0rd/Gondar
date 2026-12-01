@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log"
 	"math/big"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -47,42 +46,10 @@ func validatePassword(pw string) string {
 	return ""
 }
 
-// loadOrCreateJWTKey reads the 32-byte signing key from keyDir/jwt.key. keyDir is
-// the project base dir (next to the executable), NOT the browsable workspace root
-// (dataDir) — the signing key must never be listable/downloadable via the file
-// manager. Legacy installs kept it at dataDir/jwt.key; if present there and not yet
-// at the new location, it is migrated (key preserved, so sessions stay valid) and
-// the old file removed so it disappears from the workspace. On first run a random
-// key is generated and persisted.
-func loadOrCreateJWTKey(keyDir, dataDir string) ([]byte, error) {
-	path := filepath.Join(keyDir, jwtKeyFilename)
-	// one-time migration out of the old in-workspace location.
-	if legacy := filepath.Join(dataDir, jwtKeyFilename); legacy != path {
-		if _, err := os.Stat(path); os.IsNotExist(err) {
-			if data, rerr := os.ReadFile(legacy); rerr == nil {
-				if werr := os.WriteFile(path, data, 0o600); werr == nil {
-					_ = os.Remove(legacy)
-					log.Printf("[auth] JWT key 已从 %s 迁移到 %s（移出可浏览工作区）", legacy, path)
-				}
-			}
-		}
-	}
-	if data, err := os.ReadFile(path); err == nil && len(strings.TrimSpace(string(data))) >= 32 {
-		return []byte(strings.TrimSpace(string(data))), nil
-	}
-	buf := make([]byte, 32)
-	for i := range buf {
-		n, err := rand.Int(rand.Reader, big.NewInt(int64(len(keyChars))))
-		if err != nil {
-			return nil, fmt.Errorf("generate jwt key: %w", err)
-		}
-		buf[i] = keyChars[n.Int64()]
-	}
-	if err := os.WriteFile(path, buf, 0600); err != nil {
-		return nil, fmt.Errorf("write jwt key: %w", err)
-	}
-	log.Printf("[auth] 新 JWT key 已写入 %s", path)
-	return buf, nil
+// Explicit legacy directories precede the old browsable data/ location. This
+// keeps existing container file binds usable when a dedicated key volume is added.
+func loadOrCreateJWTKey(keyDir, dataDir string, legacyKeyDirs ...string) ([]byte, error) {
+	return loadJWTKey(keyDir, dataDir, legacyKeyDirs)
 }
 
 // currentJWTKey 原子读取当前签名 key（改密码轮换后立即变化）。
@@ -113,24 +80,13 @@ func (s *Server) rotateJWTKey() error {
 	return nil
 }
 
-// clientIP 提取客户端 IP：反代部署下取 X-Forwarded-For 首段（部署手册要求
-// 反代覆写该头），直连时取 RemoteAddr。XFF 可伪造，所以限流器另有全局限
-// 作为兜底——伪造无限个 IP 也撞不穿全局阈值。
+// clientIP 默认只相信直接连接。仅配置的可信代理可提供转发链；全局限流仍保留。
 func clientIP(r *http.Request) string {
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		if i := strings.Index(xff, ","); i > 0 {
-			return strings.TrimSpace(xff[:i])
-		}
-		return strings.TrimSpace(xff)
-	}
-	if xr := r.Header.Get("X-Real-IP"); xr != "" {
-		return strings.TrimSpace(xr)
-	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	proxies, err := parseTrustedProxies(os.Getenv("GONDAR_TRUSTED_PROXIES"))
 	if err != nil {
-		return r.RemoteAddr
+		proxies = nil // 配置有误也不能信任任意来源头。
 	}
-	return host
+	return forwardedClientIP(r, proxies)
 }
 
 // loginLimiter 是登录/初始化接口的进程级防爆破闸门：

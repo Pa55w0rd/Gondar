@@ -139,13 +139,22 @@ func (p *openaiResponsesProvider) Stream(ctx context.Context, req CompletionRequ
 		}
 		resp, err := doStream(ctx, p.cfg, p.cfg.BaseURL+"/responses", body, func(r *http.Request) {
 			p.setHeaders(r)
-			r.Header.Set("accept", "text/event-stream")
+			r.Header.Set("accept", "text/event-stream, application/json")
 		}, "openai-responses")
 		if err != nil {
 			yield(StreamEvent{}, err)
 			return
 		}
 		defer resp.Body.Close()
+		if isJSONResponse(resp) {
+			msg, stop, usage, err := readJSONStream(ctx, resp.Body, FormatOpenAIResponses)
+			if err != nil {
+				yield(StreamEvent{}, err)
+				return
+			}
+			yieldJSONCompletion(ctx, msg, stop, usage, yield)
+			return
+		}
 		scan := newSSEScanner(resp.Body)
 		for {
 			event, data, serr := scan.next()

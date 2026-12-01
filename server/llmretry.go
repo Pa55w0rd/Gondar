@@ -46,7 +46,9 @@ func (s *Server) applyProfileRetry(cfg *agent.Config, p *db.LLMProfile) {
 	if p == nil {
 		return
 	}
-	cfg.Retry = resolveRetry(p.Retry, s.retryPolicy())
+	policy := s.retryPolicy()
+	cfg.Retry = resolveRetry(p.Retry, policy)
+	cfg.ErrorRules = p.Retry.ErrorRules.Resolve(policy.ErrorRules)
 }
 
 // 熔断(轮询冷却)的默认值,与 llmpool 内置的一致 —— 这里只在「用户配了值」时才覆盖。

@@ -166,6 +166,10 @@ func (d *DB) RenewFindingReportRecovery(ctx context.Context, job *FindingReportR
 // Complete writes the review and fills an empty report in one transaction.
 // Snapshot equality covers existing text, triage and evidence versions.
 func (d *DB) CompleteFindingReportRecovery(ctx context.Context, job *FindingReportRecovery, report string, review FindingReportReview, now time.Time) error {
+	return d.completeFindingReportRecovery(ctx, job, report, review, now, nil)
+}
+
+func (d *DB) completeFindingReportRecovery(ctx context.Context, job *FindingReportRecovery, report string, review FindingReportReview, now time.Time, receipt json.RawMessage) error {
 	if strings.TrimSpace(report) == "" || strings.TrimSpace(review.Reason) == "" {
 		return errors.New("报告补写正文为空")
 	}
@@ -229,8 +233,14 @@ FROM findings f JOIN tasks t ON t.id=f.task_id WHERE f.id=$1 AND f.report_review
 			job.FindingID, string(reviewJSON)); err != nil {
 			return err
 		}
+		var receiptValue any
+		if len(receipt) > 0 {
+			receiptValue = string(receipt)
+		}
 		_, err = tx.ExecContext(ctx, `UPDATE findings f SET report_review=jsonb_build_object(
- 'snapshot',(`+reportReviewSnapshotSQL+`),'result',$2::jsonb) WHERE f.id=$1`, job.FindingID, string(reviewJSON))
+ 'snapshot',(`+reportReviewSnapshotSQL+`),'result',$2::jsonb)
+ || CASE WHEN $3::jsonb IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('cli_receipt',$3::jsonb) END
+ WHERE f.id=$1`, job.FindingID, string(reviewJSON), receiptValue)
 		return err
 	})
 }

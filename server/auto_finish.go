@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"strconv"
@@ -26,11 +27,12 @@ const (
 )
 
 type autoFinishConfig struct {
-	Enabled     bool
-	IdleRounds  int
-	MinRounds   int
-	CoveragePct int
-	MaxRounds   int
+	Enabled           bool
+	IdleRounds        int
+	MinRounds         int
+	CoveragePct       int
+	MaxRounds         int
+	ExplicitMaxRounds bool
 }
 
 // autoFinishConfigFromPG 读取全局设置并夹逼到安全范围。读库失败时用默认值，
@@ -92,11 +94,11 @@ func clampInt(n, lo, hi int) int {
 // 判定优先级：最大轮数（硬上限，可在有意图时收）→ 覆盖率 → 连续零新增。
 // idle/coverage 都要求 active=false，避免把正在推进的任务误收。
 func evaluateAutoFinish(round int64, idle int, active bool, coveragePct int, cfg autoFinishConfig) (reason, detail string, ok bool) {
+	if (cfg.Enabled || cfg.ExplicitMaxRounds) && cfg.MaxRounds > 0 && round >= int64(cfg.MaxRounds) {
+		return "auto_rounds", fmt.Sprintf("达到最大规划轮数 %d", cfg.MaxRounds), true
+	}
 	if !cfg.Enabled {
 		return "", "", false
-	}
-	if cfg.MaxRounds > 0 && round >= int64(cfg.MaxRounds) {
-		return "auto_rounds", fmt.Sprintf("达到最大规划轮数 %d", cfg.MaxRounds), true
 	}
 	if round < int64(cfg.MinRounds) {
 		return "", "", false
@@ -111,6 +113,41 @@ func evaluateAutoFinish(round int64, idle int, active bool, coveragePct int, cfg
 		return "auto_idle", fmt.Sprintf("连续 %d 轮无新增（第 %d 轮）", idle, round), true
 	}
 	return "", "", false
+}
+
+func taskAutoFinishConfig(cfg autoFinishConfig, maxRounds *int) autoFinishConfig {
+	if maxRounds != nil {
+		cfg.MaxRounds = *maxRounds
+		cfg.ExplicitMaxRounds = *maxRounds > 0
+	}
+	return cfg
+}
+
+// reservePlannerRound applies only to finite budgets. It never retries Plan or
+// rewrites graph outcomes: a cancelled/crashed round remains charged on restart.
+func (e *Engine) reservePlannerRound(ctx context.Context, t *Task) (int, error) {
+	cfg := taskAutoFinishConfig(autoFinishConfigFromPG(e.m.pg), t.lifecycleSnapshot().MaxRounds)
+	if cfg.MaxRounds <= 0 || (!cfg.Enabled && !cfg.ExplicitMaxRounds) {
+		return e.nextPlannerRound(t.ID), nil
+	}
+	e.m.taskStateMu.Lock()
+	defer e.m.taskStateMu.Unlock()
+	if e.IsPaused(t.ID) || e.IsDeleting(t.ID) {
+		return 0, db.ErrPlannerRoundInactive
+	}
+	var after int64
+	if v, ok := e.plannerRound.Load(t.ID); ok {
+		after = int64(v.(int))
+	}
+	round, err := e.m.pg.ReserveTaskPlannerRound(ctx, t.ID, after, int64(cfg.MaxRounds))
+	if errors.Is(err, db.ErrPlannerRoundLimit) {
+		t.requestSettle("auto_rounds", fmt.Sprintf("达到最大规划轮数 %d", cfg.MaxRounds))
+	}
+	if err != nil {
+		return 0, err
+	}
+	e.plannerRound.Store(t.ID, int(round))
+	return int(round), nil
 }
 
 // freshDirection 判断本轮 trigger 是否包含用户新增目标/提示；是则收尾计数归零，
@@ -132,8 +169,8 @@ func (e *Engine) recordAndEvaluateAutoFinish(t *Task, round int64, triggers []ag
 	if pg == nil || t.ExpID <= 0 || t.Store == nil {
 		return
 	}
-	cfg := autoFinishConfigFromPG(pg)
-	if !cfg.Enabled {
+	cfg := taskAutoFinishConfig(autoFinishConfigFromPG(pg), t.lifecycleSnapshot().MaxRounds)
+	if !cfg.Enabled && !cfg.ExplicitMaxRounds {
 		return
 	}
 	facts, findings, err := pg.CountExplorationProgress(t.ExpID)

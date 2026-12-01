@@ -38,11 +38,13 @@ jobs:
         run: go build ./...
       - name: Vet
         run: go vet ./...
+      - name: Reachable dependency vulnerabilities
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
       - name: SDK identity, cancellation and schema regressions
         working-directory: third_party/norma
         env:
           CGO_ENABLED: "1"
-        run: go test -race ./harness ./hook ./tool ./toolcall -count=1 -timeout=180s
+        run: go test -race ./llm ./harness ./hook ./tool ./toolcall -count=1 -timeout=180s
       - name: Listener concurrency regression
         env:
           CGO_ENABLED: "1"
@@ -62,7 +64,7 @@ jobs:
         run: bash ./scripts/test-postgres.sh
       - name: Local proxy certificate identity regression
         # 根 ./... 不进入带独立 go.mod 的 third_party；仅运行本地纯身份回归。
-        run: go test github.com/lqqyt2423/go-mitmproxy/proxy -run '^TestGondarCertificateNameUsesConnectionLocalConnectFallback$' -count=1
+        run: go test github.com/lqqyt2423/go-mitmproxy/proxy -run '^TestGondar(CertificateNameUsesConnectionLocalConnectFallback|PlainHTTPKeepAliveRoutesEachTarget)$' -count=1
 
   frontend:
     runs-on: ubuntu-latest

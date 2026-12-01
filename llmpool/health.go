@@ -10,6 +10,7 @@
 package llmpool
 
 import (
+	"gondar/llmerrors"
 	"sync"
 	"time"
 )
@@ -22,15 +23,20 @@ var backoff = []time.Duration{time.Minute, 5 * time.Minute, 30 * time.Minute}
 
 // State is one profile's circuit-breaker state.
 type State struct {
-	Fails     int       // consecutive failures; reset by a success
-	Trips     int       // total trips, indexes the backoff ladder
-	OpenUntil time.Time // zero / past = closed (usable)
-	LastError string
-	LastAt    time.Time
+	Fails          int       // consecutive failures; reset by a success
+	Trips          int       // total trips, indexes the backoff ladder
+	OpenUntil      time.Time // zero / past = closed (usable)
+	LastError      string
+	LastAt         time.Time
+	RetryAfterMode string // "server" preserves its finite cooldown; "blocked" requires Reset
 }
 
 // Open reports whether the breaker is currently open (profile should be skipped).
-func (s State) Open() bool { return time.Now().Before(s.OpenUntil) }
+func (s State) Open() bool { return s.RetryAfterMode == "blocked" || time.Now().Before(s.OpenUntil) }
+
+func (s State) ServerCooling() bool {
+	return s.RetryAfterMode == "blocked" || (s.RetryAfterMode == "server" && time.Now().Before(s.OpenUntil))
+}
 
 // softTripAfter is the DEFAULT number of consecutive TRANSIENT failures (429 /
 // 5xx / network) that trip the breaker. Deterministic failures (no credit, bad
@@ -44,6 +50,10 @@ const softTripAfter = 3
 type Registry struct {
 	mu sync.Mutex
 	m  map[int64]*State
+	// Preserve mutation order when snapshots leave the state lock. Otherwise an
+	// older Trip/Pass callback could overwrite/delete a newer server cooldown in
+	// the persistence queue. Callbacks may read state, but must not mutate it.
+	notifyMu sync.Mutex
 
 	// persist / forget mirror state to the DB so a cooling-off window survives a
 	// restart. Both may be nil (no DB); both are called off the hot path.
@@ -117,8 +127,14 @@ func (r *Registry) IsOpen(id int64) bool { return r.Get(id).Open() }
 // Pass records a successful call: clears the failure counters so a profile that
 // recovers is fully trusted again (and drops the persisted row).
 func (r *Registry) Pass(id int64) {
+	r.notifyMu.Lock()
+	defer r.notifyMu.Unlock()
 	r.mu.Lock()
 	st := r.m[id]
+	if st != nil && st.ServerCooling() {
+		r.mu.Unlock()
+		return // an in-flight success cannot clear the provider's cooldown
+	}
 	if st == nil || (st.Fails == 0 && st.Trips == 0 && st.OpenUntil.IsZero()) {
 		r.mu.Unlock()
 		return // already clean — nothing to write
@@ -136,6 +152,8 @@ func (r *Registry) Pass(id int64) {
 // transient one (429 / 5xx / network) that needs softTripAfter in a row. Returns
 // true when this call is what opened the breaker, so the caller can log it once.
 func (r *Registry) Trip(id int64, errMsg string, hard bool) (tripped bool) {
+	r.notifyMu.Lock()
+	defer r.notifyMu.Unlock()
 	r.mu.Lock()
 	st := r.m[id]
 	if st == nil {
@@ -148,7 +166,9 @@ func (r *Registry) Trip(id int64, errMsg string, hard bool) (tripped bool) {
 	softTrip := r.tripAfter()
 	if hard || (softTrip > 0 && st.Fails >= softTrip) {
 		st.Trips++
-		st.OpenUntil = time.Now().Add(r.coolFor(st.Trips))
+		if until := time.Now().Add(r.coolFor(st.Trips)); until.After(st.OpenUntil) {
+			st.OpenUntil = until
+		}
 		st.Fails = 0 // counted into this trip; start fresh for the half-open probe
 		tripped = true
 	}
@@ -161,8 +181,44 @@ func (r *Registry) Trip(id int64, errMsg string, hard bool) (tripped bool) {
 	return tripped
 }
 
+// DeferError only extends server cooldowns. It preserves failure counters and
+// records overflowing/oversized cooldowns as a recoverable profile fault.
+func (r *Registry) DeferError(id int64, cause error) {
+	now := time.Now()
+	until, blocked := llmerrors.ServerCooldown(cause, now)
+	if !blocked && !until.After(now) {
+		return
+	}
+	r.notifyMu.Lock()
+	defer r.notifyMu.Unlock()
+	r.mu.Lock()
+	st := r.m[id]
+	if st == nil {
+		st = &State{}
+		r.m[id] = st
+	}
+	if blocked {
+		st.RetryAfterMode = "blocked"
+	} else {
+		if until.After(st.OpenUntil) {
+			st.OpenUntil = until
+		}
+		if st.RetryAfterMode != "blocked" {
+			st.RetryAfterMode = "server"
+		}
+	}
+	st.LastError, st.LastAt = trimErr(cause), now
+	snap, persist := *st, r.persist
+	r.mu.Unlock()
+	if persist != nil {
+		persist(id, snap)
+	}
+}
+
 // Reset clears one profile's state — the UI's "立即恢复" action.
 func (r *Registry) Reset(id int64) {
+	r.notifyMu.Lock()
+	defer r.notifyMu.Unlock()
 	r.mu.Lock()
 	delete(r.m, id)
 	forget := r.forget

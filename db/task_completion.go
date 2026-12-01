@@ -56,11 +56,13 @@ func (s *ExplorationStore) TaskCompletionMode(ctx context.Context) (string, erro
 type TaskExecutionPatch struct {
 	CompletionMode *string
 	TimeoutSeconds *int
+	MaxRounds      *int
+	MaxRoundsSet   bool // distinguishes omitted max_rounds from an explicit null
 }
 
 func (d *DB) UpdateTaskExecution(id int64, patch TaskExecutionPatch) (*Task, error) {
-	if patch.CompletionMode == nil && patch.TimeoutSeconds == nil {
-		return nil, fmt.Errorf("至少提供完成策略或时限")
+	if patch.CompletionMode == nil && patch.TimeoutSeconds == nil && !patch.MaxRoundsSet {
+		return nil, fmt.Errorf("至少提供完成策略、时限或规划轮数")
 	}
 	if patch.CompletionMode != nil {
 		mode, err := NormalizeCompletionMode(*patch.CompletionMode)
@@ -71,6 +73,9 @@ func (d *DB) UpdateTaskExecution(id int64, patch TaskExecutionPatch) (*Task, err
 	}
 	if patch.TimeoutSeconds != nil && *patch.TimeoutSeconds < 0 {
 		return nil, fmt.Errorf("任务时限不能为负数")
+	}
+	if err := ValidateTaskMaxRounds(patch.MaxRounds); err != nil {
+		return nil, err
 	}
 	tx, err := d.Begin()
 	if err != nil {
@@ -94,8 +99,9 @@ func (d *DB) UpdateTaskExecution(id int64, patch TaskExecutionPatch) (*Task, err
 	}
 	if _, err := tx.Exec(`UPDATE tasks SET completion_mode=COALESCE($2,completion_mode),
 timeout_seconds=COALESCE($3,timeout_seconds),
+max_rounds=CASE WHEN $4 THEN $5::integer ELSE max_rounds END,
 first_run_at=CASE WHEN $3::integer IS NOT NULL THEN NULL ELSE first_run_at END,
-deadline_at=CASE WHEN $3::integer IS NOT NULL THEN NULL ELSE deadline_at END WHERE id=$1`, id, patch.CompletionMode, patch.TimeoutSeconds); err != nil {
+deadline_at=CASE WHEN $3::integer IS NOT NULL THEN NULL ELSE deadline_at END WHERE id=$1`, id, patch.CompletionMode, patch.TimeoutSeconds, patch.MaxRoundsSet, patch.MaxRounds); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(); err != nil {

@@ -322,10 +322,27 @@ func (p *openaiProvider) Stream(ctx context.Context, req CompletionRequest) iter
 			resp, err := doStream(ctx, p.cfg, p.cfg.BaseURL+"/chat/completions", body, func(r *http.Request) {
 				r.Header.Set("content-type", "application/json")
 				r.Header.Set("authorization", "Bearer "+p.cfg.APIKey)
-				r.Header.Set("accept", "text/event-stream")
+				r.Header.Set("accept", "text/event-stream, application/json")
 			}, "openai")
 			if err != nil {
 				yield(StreamEvent{}, err)
+				return
+			}
+			if isJSONResponse(resp) {
+				msg, stop, usage, err := readJSONStream(ctx, resp.Body, FormatOpenAI)
+				resp.Body.Close()
+				if err != nil {
+					yield(StreamEvent{}, err)
+					return
+				}
+				if len(msg.Content) == 0 && isEmptyResponseRetryable(stop) && attempt < p.cfg.emptyRetries() {
+					if !backoffSleep(ctx, p.cfg.emptyRetryDelay(attempt)) {
+						yield(StreamEvent{}, ctx.Err())
+						return
+					}
+					continue
+				}
+				yieldJSONCompletion(ctx, msg, stop, usage, yield)
 				return
 			}
 

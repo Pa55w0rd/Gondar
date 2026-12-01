@@ -17,19 +17,22 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { api } from "@/lib/api";
-import type { LLMRetryOverride, LLMRetryPolicy, LLMRetryRule } from "@/lib/types";
+import type { LLMHTTPErrorRule, LLMRetryOverride, LLMRetryPolicy, LLMRetryRule } from "@/lib/types";
 
 export const ZERO_RULE: LLMRetryRule = { attempts: 0, interval_ms: 0 };
 export const ZERO_OVERRIDE: LLMRetryOverride = {
   connect: ZERO_RULE,
   empty: ZERO_RULE,
   stream: ZERO_RULE,
+  error_rules: null,
 };
 const ZERO_POLICY: LLMRetryPolicy = {
   ...ZERO_OVERRIDE,
   breaker: ZERO_RULE,
   intent: ZERO_RULE,
+  error_rules: [],
 };
 
 type LayerMeta = {
@@ -56,11 +59,11 @@ export const RETRY_LAYERS = {
     where: "SDK · 拿到 200 之前",
     trigger:
       "连不上或还没拿到 200：连接重置 / 读写超时 / DNS 失败等网络层错误，以及 HTTP 408、429、500、502、503、504。",
-    skips: "其余状态码（400 / 401 / 403 / 404 / 413 / 422 等）都是确定性拒绝，重发也一样失败，直接上抛。",
+    skips: "可用下方 HTTP 状态规则调整；400 / 401 / 403 / 413 始终不能原样重试当前配置。",
     desc: "原样重发同一个请求。流一旦开始（已经拿到 200），中途断开就不归这层管了。",
     attemptsLabel: "重试次数",
     defAttempts: 3,
-    defInterval: "0.5s→1s→2s 指数（封顶 8s）",
+    defInterval: "0.5s→1s→2s 指数（封顶 8s，带抖动）",
     offHint: "-1 = 一次都不重试，失败立刻上抛",
   },
   empty: {
@@ -82,7 +85,7 @@ export const RETRY_LAYERS = {
       "流已经建立（拿到 200）之后才出问题：连接中途断开、供应商 overloaded、流内的 429 / 5xx 错误事件——且一个 token 都还没交给调用方。",
     skips:
       "额度耗尽（402 / insufficient_quota，交给轮询换配置）、上下文过长（413 / context length，交给压缩）、400 / 401 / 403 / 404 / 422 确定性拒绝，都不重试。",
-    desc: "在同一个配置上重放同一个请求。因为还没交付任何输出，重放不会重复模型输出或工具执行。",
+    desc: "在同一个配置上重放同一个请求；HTTP 建连错误已由 SDK 处理，不在这里再重试一轮。",
     attemptsLabel: "重试次数",
     defAttempts: 2,
     defInterval: "0.5s→1s 指数（封顶 4s）",
@@ -257,6 +260,70 @@ export function ProfileRetryFields({
           />
         </div>
       ))}
+      <HTTPErrorRuleFields inheritable value={value.error_rules} onChange={(error_rules) => onChange({ ...value, error_rules })} />
+    </div>
+  );
+}
+
+export function httpRulesError(rules: LLMHTTPErrorRule[] | null | undefined): string | undefined {
+  if (!rules) return;
+  if (rules.length > 200) return "HTTP 状态规则不能超过 200 条";
+  const seen = new Set<number>();
+  for (const rule of rules) {
+    if (!Number.isInteger(rule.status) || rule.status < 400 || rule.status > 599 || seen.has(rule.status)) {
+      return "HTTP 状态码须为不重复的 400–599 整数";
+    }
+    seen.add(rule.status);
+    if (!["retry_same", "failover", "reject"].includes(rule.action)) return "HTTP 错误动作无效";
+    if (rule.action === "retry_same" && [400, 401, 403, 413].includes(rule.status)) {
+      return `HTTP ${rule.status} 不能原样重试当前配置`;
+    }
+  }
+}
+
+function HTTPErrorRuleFields({ value, onChange, inheritable = false }: {
+  value: LLMHTTPErrorRule[] | null | undefined;
+  onChange: (rules: LLMHTTPErrorRule[] | null) => void;
+  inheritable?: boolean;
+}) {
+  const rules = value ?? [];
+  const mode = inheritable && value == null ? "inherit" : rules.length ? "custom" : "builtin";
+  const error = httpRulesError(value);
+  const update = (index: number, patch: Partial<LLMHTTPErrorRule>) => onChange(rules.map((rule, i) => i === index ? { ...rule, ...patch } : rule));
+  return (
+    <div className="grid gap-3 rounded-lg border p-3">
+      <div className="grid gap-1">
+        <Label className="text-sm">HTTP 状态规则</Label>
+        <p className="text-muted-foreground text-xs">按状态码决定重试当前配置、切换后备或直接返回。未列出的状态沿用内置行为；已交付内容和取消请求都不重放。</p>
+      </div>
+      <Select value={mode} onValueChange={(next) => onChange(next === "inherit" ? null : next === "builtin" ? [] : rules.length ? rules : [{ status: 429, action: "retry_same" }])}>
+        <SelectTrigger aria-label="HTTP 状态规则来源"><SelectValue /></SelectTrigger>
+        <SelectContent>
+          {inheritable && <SelectItem value="inherit">继承全局规则</SelectItem>}
+          <SelectItem value="builtin">使用内置默认</SelectItem>
+          <SelectItem value="custom">{inheritable ? "自定义（替代全局规则）" : "自定义规则"}</SelectItem>
+        </SelectContent>
+      </Select>
+      {mode === "custom" && rules.map((rule, index) => (
+        <div key={index} className="flex flex-wrap items-center gap-2">
+          <Input className="w-28" type="number" min={400} max={599} aria-label={`第 ${index + 1} 条 HTTP 状态码`} value={rule.status || ""} onChange={(event) => update(index, { status: Number(event.target.value) })} />
+          <Select value={rule.action} onValueChange={(action) => update(index, { action: action as LLMHTTPErrorRule["action"] })}>
+            <SelectTrigger aria-label={`HTTP ${rule.status} 的动作`}><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="retry_same" disabled={[400, 401, 403, 413].includes(rule.status)}>重试当前，用尽后切换后备</SelectItem>
+              <SelectItem value="failover">直接切换后备</SelectItem>
+              <SelectItem value="reject">直接返回错误</SelectItem>
+            </SelectContent>
+          </Select>
+          <Button type="button" size="sm" variant="outline" onClick={() => onChange(rules.filter((_, i) => i !== index))}>删除</Button>
+        </div>
+      ))}
+      {mode === "custom" && <Button type="button" size="sm" variant="outline" className="w-fit" disabled={rules.length >= 200} onClick={() => {
+        const status = Array.from({ length: 200 }, (_, i) => 400 + i).find((status) => !rules.some((rule) => rule.status === status));
+        if (status !== undefined) onChange([...rules, { status, action: "failover" }]);
+      }}>添加状态规则</Button>}
+      <p className="text-muted-foreground text-xs">重试当前沿用建连次数和间隔，并尊重服务端冷却。任务临时切换仅用于本次调用；没有可用后备时返回错误。</p>
+      {error && <p className="text-destructive text-xs" role="alert">{error}</p>}
     </div>
   );
 }
@@ -284,6 +351,8 @@ export function RetryPolicyPanel() {
   }, [load]);
 
   async function save() {
+    const error = httpRulesError(policy.error_rules);
+    if (error) { toast.error(error); return; }
     if (saving) return;
     setSaving(true);
     try {
@@ -324,6 +393,8 @@ export function RetryPolicyPanel() {
           <RetryRuleFields key={k} layer={k} idPrefix="gl" value={policy[k]} onChange={set(k)} />
         ))}
       </div>
+
+      <HTTPErrorRuleFields value={policy.error_rules} onChange={(error_rules) => setPolicy((p) => ({ ...p, error_rules }))} />
 
       <div className="flex gap-2">
         <Button onClick={save} disabled={saving}>

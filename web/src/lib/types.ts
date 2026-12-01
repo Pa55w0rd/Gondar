@@ -9,6 +9,7 @@ export interface Task {
 	planner_wait?: { kind: "missing_prerequisite" | "environment_blocked" | "no_executable_candidates"; reason: string; verification_ids: string[]; remaining_steps: string[] };
 	completion_mode?: "objective" | "continuous";
 	timeout_seconds?: number;
+	max_rounds?: number | null;
   id: string;
   name?: string; // 可选任务名称;空/缺省=未命名,展示时回退到描述
   category_id?: number;
@@ -1302,11 +1303,18 @@ export interface LLMRetryRule {
   interval_ms: number;
 }
 
+export interface LLMHTTPErrorRule {
+  status: number;
+  action: "retry_same" | "failover" | "reject";
+}
+
 // 单个 LLM 配置能覆盖的三层（都是「跟着端点走」的重试）。
 export interface LLMRetryOverride {
   connect: LLMRetryRule; // 建连重试：连接重置/超时/429/5xx，流开始前
   empty: LLMRetryRule; // 空响应重试：完成但没有任何内容（仅 openai 格式）
   stream: LLMRetryRule; // 同 provider 安全窗口重试：未交付输出前的断流重放
+  // null/省略=继承全局；[]=内置默认；非空列表替代全局，未列状态保留内置行为。
+  error_rules?: LLMHTTPErrorRule[] | null;
 }
 
 // 全局策略 = 上面三层的默认值 + 两层只有全局的：
@@ -1334,6 +1342,7 @@ export interface LLMPoolMember {
   fails: number;
   trips: number;
   cooldown_secs: number;
+  retry_after_mode?: "" | "server" | "blocked";
   last_error?: string;
   last_at?: string;
 }

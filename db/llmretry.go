@@ -3,6 +3,8 @@ package db
 import (
 	"encoding/json"
 	"time"
+
+	"gondar/llmerrors"
 )
 
 // LLM 重试策略：五层重试的「次数 + 间隔」全局配置，见 docs/LLM重试设计.md。
@@ -80,6 +82,7 @@ func (o RetryOverride) Clamped() RetryOverride {
 // per-request layers (a profile may override them, see LLMProfile.Retry);
 // Breaker and Intent are process-wide by nature and live only here.
 type LLMRetryPolicy struct {
+	ErrorRules llmerrors.Rules `json:"error_rules"`
 	// Connect：SDK 建连重试(连接重置/超时/429/5xx，流开始前)。默认 3 次、指数退避。
 	Connect RetryRule `json:"connect"`
 	// Empty：SDK 空响应重试(完成但无 content block，仅 openai 格式)。默认 2 次、指数退避。
@@ -114,11 +117,17 @@ func (d *DB) LLMRetryPolicy() LLMRetryPolicy {
 	if err := json.Unmarshal([]byte(raw), &p); err != nil {
 		return LLMRetryPolicy{}
 	}
+	if err := p.ErrorRules.Validate(); err != nil {
+		return LLMRetryPolicy{}
+	}
 	return p.Clamped()
 }
 
 // SetLLMRetryPolicy persists the global retry policy (values are clamped first).
 func (d *DB) SetLLMRetryPolicy(p LLMRetryPolicy) error {
+	if err := p.ErrorRules.Validate(); err != nil {
+		return err
+	}
 	raw, err := json.Marshal(p.Clamped())
 	if err != nil {
 		return err

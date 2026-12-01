@@ -403,6 +403,7 @@ CREATE TABLE IF NOT EXISTS llm_profiles (
     retry_empty_interval_ms   INTEGER NOT NULL DEFAULT 0,
     retry_stream_attempts     INTEGER NOT NULL DEFAULT 0,
     retry_stream_interval_ms  INTEGER NOT NULL DEFAULT 0,
+    error_rules JSONB,
     created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at       TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -447,6 +448,11 @@ ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS retry_empty_attempts      INTE
 ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS retry_empty_interval_ms   INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS retry_stream_attempts     INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS retry_stream_interval_ms  INTEGER NOT NULL DEFAULT 0;
+-- HTTP 状态规则：NULL/JSON null = 继承全局；[] = 内置默认；非空列表替代全局。
+ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS error_rules JSONB;
+ALTER TABLE llm_profiles DROP CONSTRAINT IF EXISTS llm_profiles_error_rules_check;
+ALTER TABLE llm_profiles ADD CONSTRAINT llm_profiles_error_rules_check
+    CHECK (error_rules IS NULL OR jsonb_typeof(error_rules) IN ('array','null'));
 -- 同 format：先删再建，保证每次启动幂等。次数下限 -1(关闭)，间隔不能为负。
 ALTER TABLE llm_profiles DROP CONSTRAINT IF EXISTS llm_profiles_retry_check;
 ALTER TABLE llm_profiles ADD  CONSTRAINT llm_profiles_retry_check CHECK (
@@ -478,12 +484,18 @@ END $$;
 -- 到期的行(open_until > now)，已到期的自然回到"正常"，等下一次调用半开试探。
 CREATE TABLE IF NOT EXISTS llm_profile_health (
     profile_id  BIGINT PRIMARY KEY REFERENCES llm_profiles(id) ON DELETE CASCADE,
+    retry_after_mode TEXT NOT NULL DEFAULT '' CHECK (retry_after_mode IN ('','server','blocked')),
     fails       INTEGER NOT NULL DEFAULT 0,  -- 当前连续失败次数(成功即清零)
     trips       INTEGER NOT NULL DEFAULT 0,  -- 累计熔断次数,用于冷却时间指数退避
     open_until  TIMESTAMPTZ,                 -- 冷却截止;NULL/过期 = 未熔断
     last_error  TEXT NOT NULL DEFAULT '',
     last_at     TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+-- 服务端冷却与异常冷却隔离跨重启保留；旧行按原熔断语义读取。
+ALTER TABLE llm_profile_health ADD COLUMN IF NOT EXISTS retry_after_mode TEXT NOT NULL DEFAULT '';
+ALTER TABLE llm_profile_health DROP CONSTRAINT IF EXISTS llm_profile_health_retry_after_mode_check;
+ALTER TABLE llm_profile_health ADD CONSTRAINT llm_profile_health_retry_after_mode_check
+    CHECK (retry_after_mode IN ('','server','blocked'));
 
 -- =====================================================================
 -- D. 任务层
@@ -540,6 +552,7 @@ CREATE TRIGGER trg_tasks_upd BEFORE UPDATE ON tasks
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 -- planner 心跳触发间隔(秒);补旧库。默认 300s(5min)。见 docs/planner-trigger-impl-plan.md
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS plan_heartbeat_seconds INTEGER NOT NULL DEFAULT 300;
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS max_rounds INTEGER DEFAULT NULL CHECK (max_rounds BETWEEN 0 AND 500);
 -- 并发上限挂起态;补旧库。true=因并发上限排队、等待空位自动启动。
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS queued BOOLEAN NOT NULL DEFAULT false;
 -- 资产覆盖度功能开关;补旧库。true(默认)=计算/展示测试覆盖度、自动累积测试范围、
@@ -1536,6 +1549,9 @@ CREATE TABLE IF NOT EXISTS task_progress (
     tested_count  BIGINT NOT NULL DEFAULT 0,
     updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+-- Reserve bounded planning rounds before Plan so process loss never refunds an
+-- already-started round. round_no remains the completed-progress/idle fence.
+ALTER TABLE task_progress ADD COLUMN IF NOT EXISTS started_round_no BIGINT NOT NULL DEFAULT 0 CHECK (started_round_no >= 0);
 
 -- 日历计划仍以 PostgreSQL 为唯一任务源；配置快照包含与任务同级保护的凭据，
 -- API 不返回 snapshot。每次发生记录与新任务、bootstrap 排队同事务提交。

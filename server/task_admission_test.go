@@ -278,8 +278,17 @@ func TestTimedOutTaskRevivalResetsClockAndSettlingAcrossFIFO(t *testing.T) {
 		t.Fatalf("persisted timeout revival clock/config mismatch: %+v", stored)
 	}
 
-	// Release the only slot and promote the revived task. The test server uses a
-	// cancelled root context so no real Agent call races these state assertions.
+	// Release the only slot and promote the revived task. Mark its agent loops as
+	// already started so Run cannot launch a model call. Keep only the deadline
+	// coordinator's context live: a cancelled context legitimately clears its
+	// generation marker before this assertion can observe it.
+	coordinatorCtx, cancelCoordinator := context.WithCancel(t.Context())
+	s.ctx = coordinatorCtx
+	s.engine.started.Store(task.ID, true)
+	defer func() {
+		cancelCoordinator()
+		s.engine.StopTask(task.ID)
+	}()
 	s.engine.Pause(holder.ID, agent.AbortPausedByUser)
 	if err := m.ApplyTaskPause(holder.ID); err != nil {
 		t.Fatal(err)
@@ -295,6 +304,12 @@ func TestTimedOutTaskRevivalResetsClockAndSettlingAcrossFIFO(t *testing.T) {
 	}
 	if _, ok := s.engine.coordStarted.Load(task.ID); !ok {
 		t.Fatal("revived timeout task did not start a fresh deadline coordinator")
+	}
+	beforeStamp := time.Now().Unix()
+	s.engine.stampFirstRun(task)
+	runningState = task.lifecycleSnapshot()
+	if runningState.FirstRunAt < beforeStamp || runningState.DeadlineAt-runningState.FirstRunAt != 120 {
+		t.Fatalf("revived timeout task did not stamp its full new budget: %+v", runningState)
 	}
 }
 

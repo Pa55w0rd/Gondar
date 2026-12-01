@@ -2,11 +2,13 @@ module github.com/lqqyt2423/go-mitmproxy
 
 go 1.26
 
+toolchain go1.27.4
+
 require (
-	github.com/andybalholm/brotli v1.2.1
+	github.com/andybalholm/brotli v1.2.7
 	github.com/golang/groupcache v0.0.0-20210331224755-41bb18bfe9da
-	github.com/gorilla/websocket v1.5.3
-	github.com/klauspost/compress v1.18.6
+	github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4
+	github.com/klauspost/compress v1.20.2
 	github.com/samber/lo v1.53.0
 	github.com/satori/go.uuid v1.2.0
 	github.com/sirupsen/logrus v1.9.4

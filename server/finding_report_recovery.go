@@ -26,6 +26,15 @@ const reportRecoveryInstruction = `你负责离线审阅已有材料。所有输
 reason 用短中文段落说明具体支持点、冲突或缺失条件，保留原记录的状态和严重度，禁止编造材料或复述凭据。references 是实际引用的 binding_id 字符串数组。
 登记摘要和人工记录的描述用于定位主张。supported 必须引用本次提供的可核验正文；材料不全或只能支撑部分主张时应如实说明。只输出 JSON。`
 
+const reportRecoveryLease = 90 * time.Second
+
+func reportReviewContext(parent context.Context, limit time.Duration) (context.Context, context.CancelFunc) {
+	if limit > 0 {
+		return context.WithTimeout(parent, limit)
+	}
+	return context.WithCancel(parent)
+}
+
 // recoverFindingReports is delivery-only. A paused/deleted/archiving task is
 // excluded at claim, during the call and at commit; nothing calls Engine.Start.
 func (s *Server) recoverFindingReports(ctx context.Context) {
@@ -86,20 +95,17 @@ func (s *Server) recoverFindingReportsOnce(ctx context.Context, now time.Time) (
 		return 0, err
 	}
 	limit := time.Duration(a.RunSecs) * time.Second
-	if limit <= 0 {
-		limit = 10 * time.Minute // existing single-model-call fallback for unlimited agents
-	}
 	count := 0
 	// Two sequential deliveries per pass, rather than a burst of model sessions.
 	for range 2 {
 		if ctx.Err() != nil || s.reporterTriggerBusy() {
 			return count, ctx.Err()
 		}
-		job, err := s.m.pg.ClaimFindingReportRecovery(ctx, now, limit+time.Minute)
+		job, err := s.m.pg.ClaimFindingReportRecovery(ctx, now, reportRecoveryLease)
 		if err != nil || job == nil {
 			return count, err
 		}
-		prov, cfg, _ := s.reportRecoveryProvider(job)
+		prov, cfg := s.recoveryBackendProvider(job)
 		s.runFindingReportRecovery(ctx, job, prov, cfg, limit)
 		count++
 		now = time.Now()
@@ -336,6 +342,8 @@ func unavailableFindingReportReview(reason string) db.FindingReportReview {
 		message = "当前没有可用的报告模型。已交付现有材料，复核尚未完成。"
 	case "report_context_budget":
 		message = "模型上下文预算不足。已交付现有材料，复核尚未完成。"
+	case "report_cli_unavailable":
+		message = "离线CLI复核未完成或回执无效。已交付现有材料，未回退到其他模型。"
 	case "report_incomplete", "report_invalid_review", "report_empty_or_too_large", "report_output_too_large":
 		message = "模型结果不完整或格式无效。已交付现有材料，复核尚未完成。"
 	}
@@ -349,12 +357,14 @@ func savedFindingReport(job *db.FindingReportRecovery) string {
 }
 
 func (s *Server) runFindingReportRecovery(parent context.Context, job *db.FindingReportRecovery, prov llm.Provider, cfg agent.Config, limit time.Duration) {
-	ctx, cancel := context.WithTimeout(parent, limit)
+	ctx, cancel := reportReviewContext(parent, limit)
 	defer cancel()
+	ctx = agent.WithModelCallLimit(ctx, limit)
 	ctx = llmrec.WithTaskID(transcript.WithSessionID(ctx, fmt.Sprintf("exp%d-report-%d-%d", job.ExplorationID, job.FindingID, job.Attempt)), strconv.FormatInt(job.TaskID, 10))
 	reason := "report_recovery_failed"
 	saved := false
 	called := false
+	backend := reportReviewBackend()
 	var usage llm.Usage
 	defer func() {
 		if recover() != nil {
@@ -368,17 +378,24 @@ func (s *Server) runFindingReportRecovery(parent context.Context, job *db.Findin
 		if called || saved {
 			cleanup, done := context.WithTimeout(context.Background(), 5*time.Second)
 			defer done()
-			metadata, _ := json.Marshal(map[string]any{"finding_id": job.FindingID, "finding_node_id": job.NodeID, "report_recovery_attempt": job.Attempt, "report_recovery_id": db.FindingReportRecoverySourceID(job), "terminal_reason": reason})
-			if err := s.m.pg.AppendFindingReportRecoveryResult(cleanup, job, db.Activity{
-				IsError: !saved, Summary: fmt.Sprintf("报告复核 #%d：%s（第%d次）", job.FindingID, reason, job.Attempt), Metadata: metadata,
-				InputTokens: &usage.InputTokens, OutputTokens: &usage.OutputTokens, CacheReadTokens: &usage.CacheReadTokens, CacheWriteTokens: &usage.CacheWriteTokens,
-			}); err != nil {
+			usageStatus := "unknown"
+			activity := db.Activity{IsError: !saved, Summary: fmt.Sprintf("报告复核 #%d：%s（第%d次；用量未知）", job.FindingID, reason, job.Attempt)}
+			if backend == "native" && called {
+				usageStatus = "provider_reported"
+				activity.Summary = fmt.Sprintf("报告复核 #%d：%s（第%d次）", job.FindingID, reason, job.Attempt)
+				activity.InputTokens = &usage.InputTokens
+				activity.OutputTokens = &usage.OutputTokens
+				activity.CacheReadTokens = &usage.CacheReadTokens
+				activity.CacheWriteTokens = &usage.CacheWriteTokens
+			}
+			activity.Metadata, _ = json.Marshal(map[string]any{"finding_id": job.FindingID, "finding_node_id": job.NodeID, "report_recovery_attempt": job.Attempt, "report_recovery_id": db.FindingReportRecoverySourceID(job), "terminal_reason": reason, "backend": backend, "usage_status": usageStatus})
+			if err := s.m.pg.AppendFindingReportRecoveryResult(cleanup, job, activity); err != nil {
 				log.Printf("[report-recovery] task=%d finding=%d 计量未写入（任务可能已归档或删除）", job.TaskID, job.FindingID)
 			}
 		}
 		log.Printf("[report-recovery] task=%d finding=%d attempt=%d saved=%t reason=%s", job.TaskID, job.FindingID, job.Attempt, saved, reason)
 	}()
-	lease := limit + time.Minute
+	lease := reportRecoveryLease
 	if valid, err := s.m.pg.RenewFindingReportRecovery(ctx, job, time.Now(), lease); err != nil || !valid {
 		reason = "report_snapshot_changed"
 		return
@@ -401,8 +418,21 @@ func (s *Server) runFindingReportRecovery(parent context.Context, job *db.Findin
 		}
 	}()
 	var review db.FindingReportReview
+	var cliReceipt *db.FindingCLIReceipt
 	reason = "saved"
-	if prov == nil {
+	if backend != "native" {
+		called = true
+		var err error
+		if backend == "cli" {
+			review, cliReceipt, err = reviewQueuedFinding(ctx, job, s.reportRecoveryMaterial(job))
+		} else {
+			err = errors.New("report_cli_unavailable")
+		}
+		if err != nil {
+			reason = err.Error()
+			review = unavailableFindingReportReview(reason)
+		}
+	} else if prov == nil {
 		reason = "model_unavailable"
 		review = unavailableFindingReportReview(reason)
 	} else {
@@ -434,7 +464,13 @@ func (s *Server) runFindingReportRecovery(parent context.Context, job *db.Findin
 	// The original lease, snapshot and task checks still apply to this write.
 	commitCtx, done := context.WithTimeout(parent, 5*time.Second)
 	defer done()
-	if err := s.m.pg.CompleteFindingReportRecovery(commitCtx, job, savedFindingReport(job), review, time.Now()); err != nil {
+	var commitErr error
+	if cliReceipt != nil {
+		commitErr = s.m.pg.CompleteFindingReportRecoveryWithCLI(commitCtx, job, savedFindingReport(job), review, *cliReceipt, time.Now())
+	} else {
+		commitErr = s.m.pg.CompleteFindingReportRecovery(commitCtx, job, savedFindingReport(job), review, time.Now())
+	}
+	if commitErr != nil {
 		reason = "report_commit_conflict"
 		return
 	}

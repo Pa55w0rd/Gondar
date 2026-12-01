@@ -26,6 +26,7 @@ import (
 	"github.com/Autumn-27/norma/llm"
 	acperm "github.com/Autumn-27/norma/permission"
 	"github.com/Autumn-27/norma/transcript"
+	"gondar/llmerrors"
 	"gondar/llmrec"
 )
 
@@ -94,6 +95,9 @@ type Config struct {
 	// Retry 是该配置解析后的重试参数(profile 覆盖 → 全局策略 → 内置默认,由
 	// server 侧解析)。三层的含义见 RetryConfig;零值 = 完全沿用内置默认。
 	Retry RetryConfig
+	// ErrorRules are resolved by the server; the SDK callback governs HTTP
+	// establishment only, while routers consume ErrorRules after it returns.
+	ErrorRules llmerrors.Rules
 }
 
 // RetryConfig 是随一个 LLM 配置走的重试参数。每层的「次数」统一语义:
@@ -328,6 +332,9 @@ func (c Config) NewProvider() (llm.Provider, error) {
 	lc.MaxTokensField = c.MaxTokensField
 	// 重试参数与 SDK 同语义(次数 0=默认/负=关闭,间隔 0=指数退避/>0=固定),原样透传。
 	lc.MaxRetries = c.Retry.ConnectAttempts
+	if len(c.ErrorRules) > 0 {
+		lc.HTTPRetryPolicy = c.ErrorRules.HTTPRetryPolicy
+	}
 	lc.RetryInterval = c.Retry.ConnectInterval
 	lc.EmptyResponseRetries = c.Retry.EmptyAttempts
 	lc.EmptyResponseInterval = c.Retry.EmptyInterval

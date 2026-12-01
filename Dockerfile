@@ -73,13 +73,15 @@ COPY start.sh /app/start.sh
 COPY deployment/container-entrypoint.sh /app/container-entrypoint.sh
 RUN chmod 0755 /app/gondar /app/gondar-hostd /app/start.sh /app/container-entrypoint.sh
 ENV PATH="/opt/gondar-tools/python/bin:/opt/gondar-tools/bin:${PATH}"
+ENV GONDAR_KEY_DIR=/app/keys
+RUN mkdir -p /app/keys && chmod 0700 /app/keys
 COPY skills/ /app/skills/
 COPY LICENSE NOTICE.md /app/
-COPY third_party/go-mitmproxy/LICENSE /app/third_party/go-mitmproxy/LICENSE
+COPY third_party/go-mitmproxy/LICENSE third_party/go-mitmproxy/GONDAR_CHANGES.md /app/third_party/go-mitmproxy/
 COPY third_party/shadcn-tailwind/LICENSE /app/third_party/shadcn-tailwind/LICENSE
 COPY third_party/norma/LICENSE third_party/norma/GONDAR_NOTICE.md third_party/norma/UPSTREAM_FILES.json /app/third_party/norma/
-# data/（SQLite + jwt.key）持久化点
-VOLUME ["/app/data", "/opt/gondar-tools"]
+# 工作区、受管工具和JWT密钥分别持久化。
+VOLUME ["/app/data", "/opt/gondar-tools", "/app/keys"]
 EXPOSE 8787 8788
 ENTRYPOINT ["/app/container-entrypoint.sh"]
 CMD ["-addr", ":8787", "-proxy", ":8788"]

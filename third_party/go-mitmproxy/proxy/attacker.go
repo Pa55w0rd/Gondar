@@ -584,6 +584,13 @@ func (a *attacker) attack(res http.ResponseWriter, req *http.Request) {
 			useSeparateClient = true
 		}
 	}
+	// Plain HTTP clients can share one proxy connection across authorities, but
+	// ServerConn.client is pinned to the first upstream TCP connection.
+	if serverConn := f.ConnContext.ServerConn; !useSeparateClient && serverConn != nil &&
+		!f.ConnContext.ClientConn.Tls && strings.EqualFold(f.Request.URL.Scheme, "http") &&
+		!strings.EqualFold(helper.CanonicalAddr(f.Request.URL), serverConn.Address) {
+		useSeparateClient = true
+	}
 
 	var proxyRes *http.Response
 	if useSeparateClient {

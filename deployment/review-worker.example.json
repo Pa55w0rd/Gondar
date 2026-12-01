@@ -1,0 +1,4 @@
+{
+  "queue": "/queue",
+  "argv": ["/opt/offline-review/cli"]
+}

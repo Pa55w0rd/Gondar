@@ -6,12 +6,11 @@ import (
 	"fmt"
 	"iter"
 	"log"
-	"regexp"
-	"strconv"
 	"strings"
 	"sync/atomic"
 
 	"github.com/Autumn-27/norma/llm"
+	"gondar/llmerrors"
 )
 
 // Member is one LLM profile in the chain, already built into a provider (wrapped
@@ -33,6 +32,7 @@ type Member struct {
 	// window can't hold the request is skipped rather than made to fail on it.
 	WindowTokens int
 	Prov         llm.Provider
+	ErrorRules   llmerrors.Rules
 }
 
 // RankActive is the Rank the caller gives the chain head (the active profile, or
@@ -61,7 +61,13 @@ func New(members []*Member, health *Registry) *Pool {
 	if health == nil {
 		health = NewRegistry(nil, nil)
 	}
-	return &Pool{members: members, health: health}
+	guarded := make([]*Member, len(members))
+	for i, m := range members {
+		copy := *m
+		copy.Prov = WithServerCooldown(m.Prov, m.ID, health)
+		guarded[i] = &copy
+	}
+	return &Pool{members: guarded, health: health}
 }
 
 // Members returns the chain in order (read-only).
@@ -87,9 +93,17 @@ func (p *Pool) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[
 			emitted := false
 			var failed error
 			for ev, err := range m.Prov.Stream(ctx, req) {
-				if err != nil && !emitted && shouldFailover(ctx, err) {
-					failed = err
-					break // safe window: nothing reached the caller yet
+				if err != nil && !emitted {
+					p.health.DeferError(m.ID, err)
+					failover, routed := memberFailure(ctx, m, err)
+					if failover {
+						failed = routed
+						break // safe window: nothing reached the caller yet
+					}
+					err = routed
+					if isHardFailure(err) && !llmerrors.Cancelled(ctx, err) {
+						p.health.Trip(m.ID, trimErr(err), true)
+					}
 				}
 				emitted = true
 				if !yield(ev, err) {
@@ -105,7 +119,7 @@ func (p *Pool) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[
 			}
 			lastErr = failed
 			hard := isHardFailure(failed)
-			if p.health.Trip(m.ID, trimErr(failed), hard) {
+			if !errors.Is(failed, llmerrors.ErrCooling) && p.health.Trip(m.ID, trimErr(failed), hard) {
 				log.Printf("[llmpool] 配置 %q(%s) 已熔断：%s", m.Name, m.Model, trimErr(failed))
 			}
 			if i+1 < len(order) {
@@ -118,7 +132,7 @@ func (p *Pool) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[
 			lastErr = ErrExhausted
 		}
 		log.Printf("[llmpool] 轮询链已耗尽(%d 个配置全部失败)，最后错误：%s", len(order), trimErr(lastErr))
-		yield(llm.StreamEvent{}, fmt.Errorf("%w：%v", ErrExhausted, lastErr))
+		yield(llm.StreamEvent{}, fmt.Errorf("%w：%w", ErrExhausted, lastErr))
 	}
 }
 
@@ -136,15 +150,21 @@ func (p *Pool) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Mes
 			p.health.Pass(m.ID)
 			return msg, sr, usage, nil
 		}
-		if !shouldFailover(ctx, err) {
+		p.health.DeferError(m.ID, err)
+		failover, err := memberFailure(ctx, m, err)
+		if !failover {
 			// Non-failover error (e.g. ctx cancel, deterministic 4xx): surface as-is
 			// without tripping health, matching Stream's non-failover path.
-			p.health.Pass(m.ID)
+			if isHardFailure(err) && !llmerrors.Cancelled(ctx, err) {
+				p.health.Trip(m.ID, trimErr(err), true)
+			} else {
+				p.health.Pass(m.ID)
+			}
 			return llm.Message{}, "", llm.Usage{}, err
 		}
 		lastErr = err
 		hard := isHardFailure(err)
-		if p.health.Trip(m.ID, trimErr(err), hard) {
+		if !errors.Is(err, llmerrors.ErrCooling) && p.health.Trip(m.ID, trimErr(err), hard) {
 			log.Printf("[llmpool] 配置 %q(%s) 已熔断：%s", m.Name, m.Model, trimErr(err))
 		}
 		if i+1 < len(order) {
@@ -157,7 +177,7 @@ func (p *Pool) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Mes
 		lastErr = ErrExhausted
 	}
 	log.Printf("[llmpool] 轮询链已耗尽(%d 个配置全部失败)，最后错误：%s", len(order), trimErr(lastErr))
-	return llm.Message{}, "", llm.Usage{}, fmt.Errorf("%w：%v", ErrExhausted, lastErr)
+	return llm.Message{}, "", llm.Usage{}, fmt.Errorf("%w：%w", ErrExhausted, lastErr)
 }
 
 // order picks the members to try, in order: skip those in a cooling-off window
@@ -207,19 +227,22 @@ func rotateGroups(in []*Member, n uint64) []*Member {
 	return out
 }
 
-// statusRe pulls the HTTP status out of the SDK's error text, which is formatted
-// as "<prefix>: status <code>: <body>" (norma/llm/retry.go). The SDK exposes no
-// typed error, so the string is what we have.
-var statusRe = regexp.MustCompile(`status (\d{3})`)
-
 // statusOf returns the HTTP status carried by err, or 0 if it isn't one.
-func statusOf(err error) int {
-	m := statusRe.FindStringSubmatch(err.Error())
-	if m == nil {
-		return 0
+func statusOf(err error) int { return llmerrors.StatusOf(err) }
+
+// The SDK has already spent the configured connect retries. This layer only
+// chooses the next member or returns; it never adds a same-member retry loop.
+func memberFailure(ctx context.Context, m *Member, err error) (bool, error) {
+	if llmerrors.Cancelled(ctx, err) || errors.Is(err, llmerrors.ErrRejected) {
+		return false, err
 	}
-	code, _ := strconv.Atoi(m[1])
-	return code
+	if action, matched := m.ErrorRules.Match(statusOf(err)); matched {
+		if action == llmerrors.Reject {
+			return false, llmerrors.Rejected(err)
+		}
+		return true, err
+	}
+	return shouldFailover(ctx, err), err
 }
 
 // shouldFailover reports whether err justifies trying the next profile.

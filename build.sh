@@ -197,7 +197,9 @@ package_binary() {
   cp -R skills "$package_root/"
   cp config.example.json "$package_root/"
   mkdir -p "$package_root/deployment"
-  cp deployment/release-public-key.txt "$package_root/deployment/"
+  cp deployment/release-public-key.txt deployment/JWT-KEY-DIRECTORY.md deployment/TASK-RUN-BUDGET.md \
+    deployment/reverse-proxy.md deployment/OFFLINE_REVIEW.md deployment/compose.offline-review.example.yml \
+    deployment/review-worker.example.json "$package_root/deployment/"
   mkdir -p "$package_root/third_party/go-mitmproxy"
   cp third_party/go-mitmproxy/LICENSE third_party/go-mitmproxy/GONDAR_CHANGES.md "$package_root/third_party/go-mitmproxy/"
   mkdir -p "$package_root/third_party/shadcn-tailwind"
@@ -205,7 +207,8 @@ package_binary() {
   mkdir -p "$package_root/third_party/norma"
   cp third_party/norma/LICENSE third_party/norma/GONDAR_NOTICE.md third_party/norma/UPSTREAM_FILES.json "$package_root/third_party/norma/"
   mkdir -p "$package_root/docs"
-  cp docs/0.4.0-changes.md docs/独立检索与任务资料.md "$package_root/docs/"
+  cp docs/0.4.0-changes.md docs/0.4.2-changes.md docs/0.4.3-changes.md docs/0.4.4-changes.md \
+    docs/独立检索与任务资料.md "$package_root/docs/"
   if [ -f README.md ]; then cp README.md "$package_root/"; fi
   for notice in LICENSE NOTICE.md; do
     if [ -f "$notice" ]; then cp "$notice" "$package_root/"; fi

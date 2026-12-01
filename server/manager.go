@@ -59,6 +59,7 @@ type Task struct {
 	Status             string  `json:"status"` // persisted lifecycle status (done/failed/timeout 为终态；空/其它则由运行态推导)
 	// 任务级超时(见 docs/任务级超时与收尾设计.md)。DeadlineAt/FirstRunAt 为 unix 秒,0=未设/未运行。
 	TimeoutSeconds       int                    `json:"timeout_seconds"`
+	MaxRounds            *int                   `json:"max_rounds"`
 	PlanHeartbeatSeconds int                    `json:"plan_heartbeat_seconds"` // planner 心跳触发间隔(秒)
 	CoverageEnabled      bool                   `json:"coverage_enabled"`       // 资产覆盖度功能开关(创建时定,默认开)
 	CompletionMode       string                 `json:"completion_mode"`
@@ -129,6 +130,7 @@ type taskLifecycleState struct {
 	CompletionMode   string
 	AssetContextMode string
 	TimeoutSeconds   int
+	MaxRounds        *int
 	Name             string
 	PinnedAt         int64
 	Status           string
@@ -156,7 +158,7 @@ func (t *Task) lifecycleSnapshot() taskLifecycleState {
 
 func (t *Task) lifecycleSnapshotLocked() taskLifecycleState {
 	return taskLifecycleState{
-		CompletionMode: t.CompletionMode, TimeoutSeconds: t.TimeoutSeconds,
+		CompletionMode: t.CompletionMode, TimeoutSeconds: t.TimeoutSeconds, MaxRounds: cloneIntPtr(t.MaxRounds),
 		AssetContextMode: t.AssetContextMode,
 		Name:             t.Name,
 		PinnedAt:         t.PinnedAt,
@@ -185,6 +187,7 @@ func (t *Task) updateLifecycle(update func(*taskLifecycleState)) {
 	t.CompletionMode = state.CompletionMode
 	t.AssetContextMode = state.AssetContextMode
 	t.TimeoutSeconds = state.TimeoutSeconds
+	t.MaxRounds = cloneIntPtr(state.MaxRounds)
 	t.Name = state.Name
 	t.PinnedAt = state.PinnedAt
 	t.Status = state.Status
@@ -212,6 +215,14 @@ type taskLLMState struct {
 }
 
 func cloneInt64Ptr(value *int64) *int64 {
+	if value == nil {
+		return nil
+	}
+	copy := *value
+	return &copy
+}
+
+func cloneIntPtr(value *int) *int {
 	if value == nil {
 		return nil
 	}
@@ -1208,7 +1219,7 @@ func taskFromPG(pt *pgdb.Task, store *pgdb.ExplorationStore, ic *intercept.Inter
 		LLMFailoverState: pt.LLMFailoverState, LLMFailoverReason: pt.LLMFailoverReason,
 		SourceTaskIDs:  append([]int64(nil), pt.SourceTaskIDs...),
 		CompanyIDs:     append([]int64(nil), pt.CompanyIDs...),
-		TimeoutSeconds: pt.TimeoutSeconds, PlanHeartbeatSeconds: pt.PlanHeartbeatSeconds,
+		TimeoutSeconds: pt.TimeoutSeconds, MaxRounds: cloneIntPtr(pt.MaxRounds), PlanHeartbeatSeconds: pt.PlanHeartbeatSeconds,
 		CoverageEnabled:  pt.CoverageEnabled,
 		CompletionMode:   pt.CompletionMode,
 		AssetContextMode: pt.AssetContextMode,
@@ -1520,9 +1531,24 @@ func (m *Manager) ApplyTaskAdmission(id, expectedStatus, status string, queued b
 	return m.applyTaskAdmission(id, expectedStatus, status, queued, mode, preservePosition, false)
 }
 
-func (m *Manager) applyTaskAdmission(id, expectedStatus, status string, queued bool, mode string, preservePosition, freshFollowup bool) error {
+type taskAdmissionPatch struct {
+	TimeoutOnly bool
+	Execution   pgdb.TaskExecutionPatch
+}
+
+func (m *Manager) applyTaskAdmission(id, expectedStatus, status string, queued bool, mode string, preservePosition, freshFollowup bool, patches ...taskAdmissionPatch) error {
 	m.taskStateMu.Lock()
 	defer m.taskStateMu.Unlock()
+	var patch taskAdmissionPatch
+	if len(patches) > 0 {
+		patch = patches[0]
+	}
+	if patch.Execution.TimeoutSeconds != nil && (*patch.Execution.TimeoutSeconds < 0 || *patch.Execution.TimeoutSeconds > 2147483647) {
+		return fmt.Errorf("任务时限必须为0至2147483647秒")
+	}
+	if err := pgdb.ValidateTaskMaxRounds(patch.Execution.MaxRounds); err != nil {
+		return err
+	}
 	n, err := strconv.ParseInt(id, 10, 64)
 	if err != nil {
 		return err
@@ -1537,18 +1563,24 @@ func (m *Manager) applyTaskAdmission(id, expectedStatus, status string, queued b
 
 	var queuedAt, completedAt, firstRunAt, deadlineAt sql.NullTime
 	var committedMode string
+	var timeoutSeconds int
+	var maxRounds *int
 	tx, err := m.pg.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	var wasPaused bool
+	var wasPaused, wasQueued bool
+	var persistedStatus string
 	var explorationID int64
-	if err := tx.QueryRow(`SELECT paused,exploration_id FROM tasks WHERE id=$1 AND deleted_at IS NULL FOR UPDATE`, n).Scan(&wasPaused, &explorationID); err != nil {
+	if err := tx.QueryRow(`SELECT status,paused,queued,exploration_id FROM tasks WHERE id=$1 AND deleted_at IS NULL FOR UPDATE`, n).Scan(&persistedStatus, &wasPaused, &wasQueued, &explorationID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("task %s lifecycle changed before admission (expected status %q)", id, expectedStatus)
 		}
 		return err
+	}
+	if patch.TimeoutOnly && (persistedStatus != "timeout" || wasPaused || wasQueued) {
+		return fmt.Errorf("仅未被人工暂停的超时任务可以重新受理，任务状态可能已变化")
 	}
 	newPlannerCycle := wasPaused || isTerminalStatus(expectedStatus) || freshFollowup
 	var frozen bool
@@ -1580,13 +1612,15 @@ func (m *Manager) applyTaskAdmission(id, expectedStatus, status string, queued b
 	        WHEN ($6 IN ('done','failed','timeout') OR $7) AND $2 NOT IN ('done','failed','timeout') THEN NULL
 	        ELSE first_run_at
 	    END,
+	    timeout_seconds=COALESCE($8::integer,timeout_seconds),
+	    max_rounds=CASE WHEN $9 THEN $10::integer ELSE max_rounds END,
 	    deadline_at=CASE
 	        WHEN ($6 IN ('done','failed','timeout') OR $7) AND $2 NOT IN ('done','failed','timeout') THEN NULL
 	        ELSE deadline_at
 	    END
 	WHERE id=$1 AND deleted_at IS NULL AND status=$6
-	RETURNING queued_at, queue_mode, completed_at, first_run_at, deadline_at`, n, status, queued, mode, preservePosition, expectedStatus, freshFollowup).
-		Scan(&queuedAt, &committedMode, &completedAt, &firstRunAt, &deadlineAt)
+	RETURNING queued_at, queue_mode, completed_at, first_run_at, deadline_at, timeout_seconds, max_rounds`, n, status, queued, mode, preservePosition, expectedStatus, freshFollowup, patch.Execution.TimeoutSeconds, patch.Execution.MaxRoundsSet, patch.Execution.MaxRounds).
+		Scan(&queuedAt, &committedMode, &completedAt, &firstRunAt, &deadlineAt, &timeoutSeconds, &maxRounds)
 	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("task %s lifecycle changed before admission (expected status %q)", id, expectedStatus)
 	}
@@ -1594,14 +1628,22 @@ func (m *Manager) applyTaskAdmission(id, expectedStatus, status string, queued b
 		return err
 	}
 	if newPlannerCycle && !isTerminalStatus(status) {
-		if _, err := tx.Exec(`UPDATE task_progress SET round_no=0,idle_rounds=0,updated_at=now() WHERE task_id=$1`, id); err != nil {
+		var previousRound int64
+		var previousIdle int
+		if err := tx.QueryRow(`SELECT GREATEST(round_no,started_round_no),idle_rounds FROM task_progress WHERE task_id=$1 FOR UPDATE`, id).Scan(&previousRound, &previousIdle); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if _, err := tx.Exec(`UPDATE task_progress SET round_no=0,started_round_no=0,idle_rounds=0,updated_at=now() WHERE task_id=$1`, id); err != nil {
 			return err
 		}
 		// A human recovery starts a new bounded planning cycle. Keep the historical
 		// failures, but fence them off atomically before any new planner can run.
+		metadata, err := json.Marshal(map[string]any{"planner_outcome": map[string]any{"version": 1, "round": 0, "code": "human_resume", "previous_run_rounds": previousRound, "previous_idle_rounds": previousIdle}})
+		if err != nil {
+			return err
+		}
 		if _, err := tx.Exec(`INSERT INTO activity(exploration_id,worker,kind,summary,metadata)
-VALUES($1,'planner','text','人工继续：已重新开始规划保护计数',
-'{"planner_outcome":{"version":1,"round":0,"code":"human_resume"}}'::jsonb)`, explorationID); err != nil {
+VALUES($1,'planner','text','人工继续：已重新开始规划保护计数',$2::jsonb)`, explorationID, string(metadata)); err != nil {
 			return err
 		}
 	}
@@ -1613,6 +1655,8 @@ VALUES($1,'planner','text','人工继续：已重新开始规划保护计数',
 	if t := m.tasks[id]; t != nil {
 		t.updateLifecycle(func(state *taskLifecycleState) {
 			state.Status = status
+			state.TimeoutSeconds = timeoutSeconds
+			state.MaxRounds = cloneIntPtr(maxRounds)
 			state.Paused = false
 			state.Queued = queued
 			state.QueueMode = committedMode

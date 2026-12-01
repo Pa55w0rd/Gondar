@@ -52,6 +52,15 @@ func BaseDir() string {
 	return dir
 }
 
+// KeyDir stays outside the browsable workspace. Containers persist this directory
+// separately; native installations keep their existing executable-side layout.
+func KeyDir() string {
+	if dir := strings.TrimSpace(os.Getenv("GONDAR_KEY_DIR")); dir != "" {
+		return dir
+	}
+	return BaseDir()
+}
+
 // isGoRunDir reports whether dir is where `go run` parked its executable: under
 // the system temp dir (cache miss), or anywhere inside a Go build cache
 // (…/go-build/…, the cache-hit case — NOT under os.TempDir(), which is why the

@@ -18,7 +18,7 @@ var plannerStateReads = map[string]bool{
 	"list_findings": true, "list_assets": true, "get_node": true,
 	"list_goals": true, "get_worker_output": true,
 	"node_detail": true, "recall_lessons": true, "list_untested_assets": true,
-	"list_resources": true,
+	"list_resources": true, "SearchSkills": true,
 }
 
 type plannerReadLoop struct {
@@ -37,6 +37,11 @@ func (g *plannerReadLoop) start(id, name string, input []byte) {
 		if raw, err := json.Marshal(value); err == nil {
 			input = raw
 		}
+	}
+	if name == "SearchSkills" {
+		// Rewording a directory query alone is not progress. Its actual result
+		// still participates in the signature, so new matches can be inspected.
+		input = nil
 	}
 	if g.pending == nil {
 		g.pending = map[string][32]byte{}
@@ -80,5 +85,5 @@ func (g *plannerReadLoop) result(id string, failed bool, output string) error {
 	if !identical && !cycle {
 		return nil
 	}
-	return fmt.Errorf("%w：本轮反复读取相同图状态（含交替读取），未观察到新的结果或写入，已停止当前规划轮；等待任务图变化或下一次唤醒后再规划", ErrPlannerReadLoop)
+	return fmt.Errorf("%w：本轮反复读取相同图状态或目录（含交替读取），未观察到新的结果或写入，已停止当前规划轮；等待任务图变化或下一次唤醒后再规划", ErrPlannerReadLoop)
 }

@@ -743,7 +743,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	enableNoa(&opts, w.noaEnabledFn, w.workDir, noaSession, noaWarn(noaSession))
 	ctx = attachSideCapture(ctx, &opts)
 	ctx = withModelCallLimit(ctx, w.runTimeout)
-	s := agentcore.NewSession(opts)
+	s := agentcore.NewSession(withMaterialBoundary(opts))
 	defer s.Close() // release the session's background-task manager (temp dir + processes)
 
 	// Resume prior conversation if this intent was paused/blocked/exhausted and is

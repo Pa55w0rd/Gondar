@@ -148,7 +148,7 @@ type Engine struct {
 	// id). The worker's PreToolUse hook drains it before its next tool call and hands
 	// the message to the model (blocking that call) so it re-plans — no kill needed.
 	steerMu  sync.Mutex
-	steerBox map[int64][]string
+	steerBox map[int64][]workSteerMessage
 
 	plannerRound    sync.Map // taskID -> int, planner round counter (for UI round separators)
 	executionSaving sync.Map // taskID -> pending receipt writes; not a human pause
@@ -190,6 +190,9 @@ func (e *Engine) nextPlannerRound(taskID string) int {
 	if _, loaded := e.plannerRound.Load(taskID); !loaded && e.m != nil && e.m.pg != nil {
 		if p, err := e.m.pg.GetTaskProgress(taskID); err == nil && p != nil {
 			initial = int(p.RoundNo)
+			if p.StartedRoundNo > p.RoundNo {
+				initial = int(p.StartedRoundNo)
+			}
 		}
 	}
 	v, _ := e.plannerRound.LoadOrStore(taskID, initial)
@@ -416,7 +419,7 @@ func (e *Engine) touch(taskID string) { e.lastAct.Store(taskID, time.Now().Unix(
 func NewEngine(m *Manager) *Engine {
 	return &Engine{m: m, debounce: 800 * time.Millisecond, bc: NewBroadcaster(),
 		execCancel: map[string]context.CancelCauseFunc{}, execCtx: map[string]context.Context{},
-		work: map[int64]*workExecution{}, steerBox: map[int64][]string{},
+		work: map[int64]*workExecution{}, steerBox: map[int64][]workSteerMessage{},
 		runtimes: map[string]*taskRuntime{}}
 }
 
@@ -541,6 +544,15 @@ func transitionIntentState(store *db.ExplorationStore, intentID int64, expected,
 // planner's steer_work tool). The worker delivers it before its next tool call and
 // re-plans — no kill. Errors if no work is currently running that intent.
 func (e *Engine) SteerWork(intentID int64, msg string) error {
+	return e.queueWorkSteer(intentID, msg, false)
+}
+
+type workSteerMessage struct {
+	text   string
+	budget bool
+}
+
+func (e *Engine) queueWorkSteer(intentID int64, msg string, budget bool) error {
 	if strings.TrimSpace(msg) == "" {
 		return fmt.Errorf("纠偏消息不能为空")
 	}
@@ -551,24 +563,42 @@ func (e *Engine) SteerWork(intentID int64, msg string) error {
 		return fmt.Errorf("意图 %d 当前没有运行中的 work（可能已结束或未被领取）", intentID)
 	}
 	e.steerMu.Lock()
-	e.steerBox[intentID] = append(e.steerBox[intentID], msg)
+	e.steerBox[intentID] = append(e.steerBox[intentID], workSteerMessage{text: msg, budget: budget})
 	e.steerMu.Unlock()
 	return nil
 }
 
-// drainSteer pops the oldest queued steering message for intentID (FIFO), if any.
+// drainSteer prioritizes human/planner steering, preserving FIFO within each
+// class. Soft budget reminders never postpone an explicit correction.
 func (e *Engine) drainSteer(intentID int64) (string, bool) {
+	msg, ok := e.drainSteerForTool(intentID, "")
+	return msg.text, ok
+}
+
+func (e *Engine) drainSteerForTool(intentID int64, name string) (workSteerMessage, bool) {
 	e.steerMu.Lock()
 	defer e.steerMu.Unlock()
 	q := e.steerBox[intentID]
 	if len(q) == 0 {
-		return "", false
+		return workSteerMessage{}, false
 	}
-	msg := q[0]
-	if len(q) == 1 {
+	i := -1
+	for j, msg := range q {
+		if !msg.budget {
+			i = j
+			break
+		}
+	}
+	if i < 0 {
+		if agent.IsSettlementTool(name) {
+			return workSteerMessage{}, false
+		}
+		i = 0
+	}
+	msg := q[i]
+	e.steerBox[intentID] = append(q[:i], q[i+1:]...)
+	if len(e.steerBox[intentID]) == 0 {
 		delete(e.steerBox, intentID)
-	} else {
-		e.steerBox[intentID] = q[1:]
 	}
 	return msg, true
 }
@@ -579,8 +609,9 @@ func (e *Engine) drainSteer(intentID int64) (string, bool) {
 // of running the tool. No queued message → the guard behaves exactly as before.
 // 它同时负责「空转回合」的续跑（Stop）与「重复调用」拦截（PreToolUse，v0.4.28）。
 type steerHooks struct {
-	inner harness.HookRunner
-	drain func() (string, bool)
+	inner        harness.HookRunner
+	drain        func() (string, bool)
+	drainForTool func(string) (workSteerMessage, bool)
 	// nudges 是本条意图已注入的空转续跑次数，上限 limit。指针:harness 持有的是
 	// steerHooks 的值拷贝，计数必须共享同一份。
 	nudges *atomic.Int64
@@ -629,6 +660,23 @@ func isThinkingOnlyTurn(messages []llm.Message) bool {
 }
 
 func (h steerHooks) PreToolUse(ctx context.Context, name string, input []byte) (bool, string, []byte) {
+	var msg workSteerMessage
+	var ok bool
+	if h.drainForTool != nil {
+		msg, ok = h.drainForTool(name)
+	} else if h.drain != nil {
+		msg.text, ok = h.drain()
+	}
+	if ok {
+		source := "host_steer"
+		text := "【规划者实时纠偏】" + msg.text + "\n（本次工具调用未执行，请据此调整下一步。）"
+		if msg.budget {
+			source = "host_budget"
+			text = msg.text + "\n（本次探索工具未执行；已有材料仍可保存，不需要重做已执行动作。）"
+		}
+		toolcall.Mark(ctx, toolcall.SchedulerDeferred, toolcall.NotExecuted, source, "replan_before_call", 0)
+		return true, text, nil
+	}
 	// 重复调用检测（v0.4.28）：拦截优先级低于 steer 纠偏——先让排队的人类/规划者
 	// 指令说话，再查重复。
 	if h.repeats != nil {
@@ -637,11 +685,6 @@ func (h steerHooks) PreToolUse(ctx context.Context, name string, input []byte) (
 			toolcall.Mark(ctx, toolcall.PreconditionMissing, toolcall.NotExecuted, "repeat_guard", "identical_call_loop", 0)
 			return true, repeatBlockText(streak), nil
 		}
-	}
-	if msg, ok := h.drain(); ok {
-		toolcall.Mark(ctx, toolcall.SchedulerDeferred, toolcall.NotExecuted, "host_steer", "replan_before_call", 0)
-		return true, "【规划者实时纠偏】" + msg +
-			"\n（这是规划者对本意图的即时指令；本次工具调用未执行，请据此调整下一步。若与你当前打算冲突，以此为准。）", nil
 	}
 	if h.inner != nil {
 		return h.inner.PreToolUse(ctx, name, input)
@@ -1068,7 +1111,16 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		log.Printf("[planner] task %s 规划中…(%s 触发)", t.ID, src)
 		// round marker: each Plan() is one planner round; emit a boundary so the
 		// UI can separate rounds in the transcript (kind='round').
-		round := e.nextPlannerRound(t.ID)
+		round, err := e.reservePlannerRound(roundCtx, t)
+		if err != nil {
+			if errors.Is(err, db.ErrPlannerRoundLimit) {
+				log.Printf("[planner] task %s 规划轮数已用尽，保留成果并收尾", t.ID)
+			} else if !errors.Is(err, db.ErrPlannerRoundInactive) && roundCtx.Err() == nil {
+				log.Printf("[planner] task %s 规划轮数预占失败，本轮未调用模型: %v", t.ID, err)
+				e.emitActivity(t, db.Activity{Worker: "system", Kind: "text", Summary: "规划轮数预占失败，本轮未调用模型，已有成果保留", Detail: err.Error()})
+			}
+			return
+		}
 		e.emitActivity(t, db.Activity{Worker: "planner", Kind: "round",
 			Summary: fmt.Sprintf("第 %d 轮规划", round)})
 		// what fired this round (worker done / finding; may be several — debounce
@@ -1288,7 +1340,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	// 意图级软预算（v0.4.28）：usage 活动的累计 token 到顶 → steer 注入收尾提醒（软的，
 	// 不杀进程，一次为准）；重复调用检测器挂进 steerHooks。两者都可经 settings 关闭/调整。
 	if bw := intentBudgetWatcher(intentBudgetFromPG(e.m.pg), func(msg string) error {
-		return e.SteerWork(iid, msg)
+		return e.queueWorkSteer(iid, msg, true)
 	}, label); bw != nil {
 		inner := emit
 		emit = func(a db.Activity) {
@@ -1329,12 +1381,12 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	// nudges 有意建在 model_error 重跑循环之外:空转续跑的上限是「这条意图」的总量，
 	// 重跑一轮不该把额度清零重来。
 	hooks := steerHooks{
-		inner:   t.Guard.Hooks(),
-		drain:   func() (string, bool) { return e.drainSteer(iid) },
-		nudges:  &atomic.Int64{},
-		limit:   e.emptyTurnNudgeLimit(),
-		label:   label,
-		repeats: newRepeatTracker(),
+		inner:        t.Guard.Hooks(),
+		drainForTool: func(name string) (workSteerMessage, bool) { return e.drainSteerForTool(iid, name) },
+		nudges:       &atomic.Int64{},
+		limit:        e.emptyTurnNudgeLimit(),
+		label:        label,
+		repeats:      newRepeatTracker(),
 	}
 	wTaskID, _ := strconv.ParseInt(t.ID, 10, 64)
 	runStart := time.Now() // 意图墙钟起点（跨 model_error 重试累计），结算时落 payload

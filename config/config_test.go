@@ -6,6 +6,18 @@ import (
 	"testing"
 )
 
+func TestKeyDirOverridePreservesNativeDefault(t *testing.T) {
+	t.Setenv("GONDAR_KEY_DIR", "")
+	if got := KeyDir(); got != BaseDir() {
+		t.Fatalf("native key directory changed: %q", got)
+	}
+	privateDir := filepath.Join(t.TempDir(), "private-keys")
+	t.Setenv("GONDAR_KEY_DIR", "  "+privateDir+"  ")
+	if got := KeyDir(); got != privateDir {
+		t.Fatalf("key directory override ignored: %q", got)
+	}
+}
+
 func TestPostgresDSNPrecedence(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "config.json")

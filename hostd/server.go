@@ -398,6 +398,10 @@ func (s *Server) execLogged(ctx context.Context, j *Job, name string, argv []str
 func (s *Server) execLoggedInDir(ctx context.Context, j *Job, dir, name string, argv []string, env []string) (int, error) {
 	j.append(fmt.Sprintf("$ %s %s\n", name, strings.Join(argv, " ")))
 	cmd := exec.CommandContext(ctx, name, argv...)
+	configureInstallCommand(cmd)
+	// Bound only the post-exit/cancellation I/O wait, not the install runtime.
+	// A grandchild can otherwise keep stdout open after the command is gone.
+	cmd.WaitDelay = 10 * time.Second
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), env...)
 	w := &logWriter{j: j}

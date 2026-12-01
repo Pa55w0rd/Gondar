@@ -7,6 +7,7 @@ import { llmTestRequest, type LLMTestRequest } from "./llm-test-request";
 
 import type { ChatMention } from "@/lib/chat-mentions";
 import type { RepeaterInput, RepeaterPolicy, RepeaterRun } from "@/lib/repeater-types";
+import type { TaskQuality } from "@/lib/task-quality";
 import type { ArtifactContentPreview, DailySchedule, TaskLesson, TaskResource } from "@/lib/integration-types";
 import { downloadFilename } from "@/lib/download-filename";
 import { MOCK } from "@/lib/mock/enabled";
@@ -313,6 +314,7 @@ export const api = {
     sourceTaskIds?: string[];
     companyIds?: number[];
     timeoutSeconds?: number;
+    maxRounds?: number | null;
 	completionMode?: "objective" | "continuous";
     seedFirstIntent?: boolean;
     planHeartbeatSeconds?: number;
@@ -330,6 +332,7 @@ export const api = {
       source_task_ids: input.sourceTaskIds ?? [],
       company_ids: input.companyIds ?? [],
       timeout_seconds: input.timeoutSeconds ?? 0,
+      max_rounds: input.maxRounds ?? null,
 	  completion_mode: input.completionMode ?? "objective",
       seed_first_intent: input.seedFirstIntent ?? false,
       plan_heartbeat_seconds: input.planHeartbeatSeconds ?? 0, // 0 = 后端归一到默认 600(10min)
@@ -341,8 +344,10 @@ export const api = {
     }),
   taskCategories: () => get<{ categories: TaskCategory[] }>("/task-categories").then((r) => arr(r.categories)),
   updateTask: (id: string, input: { name?: string; pinned?: boolean; asset_context_mode?: "declared_scope" | "task_sources" }) => patch<Task>(`/tasks/${id}`, input),
-	updateTaskExecution: (id: string, input: { completion_mode?: "objective" | "continuous"; timeout_seconds?: number }) =>
+	updateTaskExecution: (id: string, input: { completion_mode?: "objective" | "continuous"; timeout_seconds?: number; max_rounds?: number | null }) =>
 	  patch<Task>(`/tasks/${encodeURIComponent(id)}/execution`, input),
+	resumeTimeoutTask: (id: string, input: { timeout_seconds?: number; max_rounds?: number | null }) =>
+	  post<{ id: string; queued: boolean; status: string }>(`/tasks/${encodeURIComponent(id)}/resume-timeout`, input),
 	continueTask: (id: string) => post<{ id: string; queued: boolean; status: string }>(`/tasks/${encodeURIComponent(id)}/continue`),
   renameTask: (id: string, name: string) => patch<Task>(`/tasks/${id}`, { name }),
   pinTask: (id: string, pinned: boolean) => patch<Task>(`/tasks/${id}`, { pinned }),
@@ -819,6 +824,7 @@ export const api = {
     get<{ lessons: TaskLesson[] }>(`/tasks/${taskId}/lessons`).then((r) => arr(r.lessons)),
   taskResources: (taskId: string) =>
     get<{ resources: TaskResource[] }>(`/tasks/${taskId}/resources`).then((r) => arr(r.resources)),
+  taskQuality: (taskId: string) => get<TaskQuality>(`/tasks/${encodeURIComponent(taskId)}/quality`),
   reviewTaskLesson: (taskId: string, id: number, input: { revision: number; status: "accepted" | "rejected" | "retired"; shared: boolean; note: string; valid_days: number }) =>
     patch<TaskLesson>(`/tasks/${taskId}/lessons/${id}`, input),
   artifactsExportUrl: (taskId: string) => `/api/tasks/${taskId}/artifacts/export`,

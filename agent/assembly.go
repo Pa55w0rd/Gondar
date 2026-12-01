@@ -23,6 +23,8 @@ type DeferredInfo struct {
 	GlobalNames     []string          // MCP names to list in the system-prompt block
 	Unlock          *actool.UnlockSet // shared call-gate; nil when no MCP tools
 	UnlockSkill     func(skillName string)
+	SkillVisibility []SkillVisibility
+	RecordAssembly  func([]SkillVisibility)
 }
 
 // ToolAugment, if set, returns the EXTRA tools an agent should see beyond its
@@ -64,11 +66,21 @@ func AugmentTools(ctx context.Context, agentKey string, base []actool.CoreTool) 
 	}
 	out, def.FindingGuidance = findingWorkflowTools(agentKey, out)
 	def.FindingGuidance += sceneToolGuidance(agentKey, out)
+	hasSkill := false
 	for i, tool := range out {
 		if tool.Name() == "Skill" && def.SkillGuidance != "" {
+			hasSkill = true
 			// Replace the SDK's longer index instead of adding a second copy.
 			out[i] = skillIndexTool{CoreTool: tool, index: def.SkillGuidance}
 		}
+	}
+	if !hasSkill {
+		for i := range def.SkillVisibility {
+			def.SkillVisibility[i].State = "absent"
+		}
+	}
+	if def.RecordAssembly != nil {
+		def.RecordAssembly(append([]SkillVisibility(nil), def.SkillVisibility...))
 	}
 	for i, t := range out {
 		out[i] = guardPanic(t)

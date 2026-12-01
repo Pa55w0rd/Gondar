@@ -88,9 +88,15 @@ type Config struct {
 	// negative disables retrying. Only the pre-stream phase is retried (safe);
 	// a mid-stream drop is surfaced as an error.
 	MaxRetries int
+	// HTTPRetryPolicy optionally overrides establishment retries for an HTTP
+	// error status. matched=false retains the built-in transient status policy.
+	// Invalid requests, credentials and payload-size failures (400/401/403/413)
+	// remain non-retryable regardless of the callback. It never replays content.
+	HTTPRetryPolicy func(status int) (retry, matched bool)
 	// RetryInterval, when > 0, replaces the exponential backoff between
 	// establishment retries with this FIXED wait. 0 (default) keeps the
-	// 0.5s/1s/2s… ladder capped at 8s. A host that wants a predictable,
+	// 0.5s/1s/2s… ladder capped at 8s with equal jitter. A valid Retry-After is
+	// always a minimum wait. A host that wants a predictable,
 	// operator-set cadence sets both MaxRetries and this.
 	RetryInterval time.Duration
 	// EmptyResponseRetries bounds how many times a completed-but-EMPTY response

@@ -59,7 +59,10 @@ type Compactor struct {
 	running map[int64]bool
 	lastRun map[int64]time.Time
 	// consecFails 记录每个探索连续几轮压缩失败,用于失败退避(见 cooldownForLocked)。
-	consecFails map[int64]int
+	consecFails     map[int64]int
+	contextWindow   int
+	chunkCache      map[[32]byte]compressionCacheEntry
+	chunkCacheBytes int
 }
 
 // defaultCompactionTokens 是压缩调用的默认输出预算。
@@ -157,6 +160,10 @@ func (c *Compactor) SetMaxBlockMembers(n int) {
 	}
 	c.maxBlockMembers = n
 }
+
+// SetContextWindow reserves model capacity for instructions and the configured
+// output. It does not change the task or model-call time budget.
+func (c *Compactor) SetContextWindow(tokens int) { c.contextWindow = tokens }
 
 // OnPlannerRound is the single entry the planner calls each wake-up. It bumps the
 // round, maintains the cold stamps synchronously, then (if a threshold is hit and
@@ -646,9 +653,9 @@ func buildCompressionInput(g *coldGraph, b block, nodeByID map[int64]*db.Node) s
 		if n != nil {
 			state = n.State
 		}
-		line := fmt.Sprintf("- #%d [%s/%s] %s", m, kind, state, nodeSummary(n))
+		line := fmt.Sprintf("- #%d [%s/%s] %s", m, kind, state, compressionSummary(n, compactionNodeBytes))
 		if conf := nodeConfidence(n); conf != "" {
-			line += fmt.Sprintf(" (confidence=%s)", conf)
+			line += fmt.Sprintf(" (confidence=%s)", compressionText(conf, 64))
 		}
 		sb.WriteString(line)
 		sb.WriteByte('\n')
@@ -659,7 +666,13 @@ func buildCompressionInput(g *coldGraph, b block, nodeByID map[int64]*db.Node) s
 		for _, to := range g.children[m] {
 			if memberSet[to] {
 				edgeLines = append(edgeLines, fmt.Sprintf("- #%d 产出/派生→ #%d", m, to))
+				if len(edgeLines) >= 128 {
+					break
+				}
 			}
+		}
+		if len(edgeLines) >= 128 {
+			break
 		}
 	}
 	if len(edgeLines) > 0 {
@@ -667,16 +680,23 @@ func buildCompressionInput(g *coldGraph, b block, nodeByID map[int64]*db.Node) s
 		sort.Strings(edgeLines)
 		sb.WriteString(strings.Join(edgeLines, "\n"))
 		sb.WriteByte('\n')
+		if len(edgeLines) >= 128 {
+			sb.WriteString("（仅列部分关系，完整血缘保留于原节点。）\n")
+		}
 	}
 	if len(b.Anchors) > 0 {
 		sb.WriteString("\n【共同父 / 上下文锚（不是成员，只用于理解这些结果从哪个意图探出）】：\n")
-		for _, a := range b.Anchors {
+		for i, a := range b.Anchors {
+			if i >= 8 {
+				sb.WriteString("（其余上下文锚保留于原节点。）\n")
+				break
+			}
 			n := nodeByID[a]
 			state := ""
 			if n != nil {
 				state = n.State
 			}
-			fmt.Fprintf(&sb, "- #%d [%s] %s\n", a, state, nodeSummary(n))
+			fmt.Fprintf(&sb, "- #%d [%s] %s\n", a, state, compressionSummary(n, 512))
 		}
 	}
 	return sb.String()
@@ -687,15 +707,27 @@ func buildCompressionInput(g *coldGraph, b block, nodeByID map[int64]*db.Node) s
 // but MiniMax-M3.1 等**强制 adaptive thinking** 的模型会拒绝显式的
 // thinking.type=disabled，所以这里不发该字段）。
 func (c *Compactor) compress(ctx context.Context, g *coldGraph, b block, nodeByID map[int64]*db.Node) (string, error) {
-	tokens := c.outTokens
-	if tokens <= 0 {
-		tokens = defaultCompactionTokens
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	tokens := c.compressionOutputTokens()
+	inputBudget := c.compressionInputBytes()
+	if inputBudget <= 0 {
+		return "", fmt.Errorf("当前模型上下文窗口不足以容纳压缩指令、输出与预留；原节点保留")
+	}
+	input := buildCompressionInput(g, b, nodeByID)
+	if len(input) > inputBudget {
+		return "", fmt.Errorf("压缩输入超过当前预算：%d > %d；原节点保留", len(input), inputBudget)
+	}
+	key := c.compressionCacheKey(input, tokens, b, nodeByID)
+	if body, ok := c.cachedCompression(key); ok {
+		return body, nil
 	}
 	req := llm.CompletionRequest{
 		System: []string{compressionSystemPrompt},
 		// MaxTokens 是思考+正文共用的预算,给小了模型会一直想、正文轮不到(见
 		// outTokens 字段的注释)。这里给足冗余。
-		Messages:  []llm.Message{llm.UserText(buildCompressionInput(g, b, nodeByID))},
+		Messages:  []llm.Message{llm.UserText(input)},
 		MaxTokens: tokens,
 	}
 	msg, stop, usage, err := c.prov.Complete(ctx, req)
@@ -713,6 +745,14 @@ func (c *Compactor) compress(ctx context.Context, g *coldGraph, b block, nodeByI
 		return "", fmt.Errorf("empty body from model (stop=%q blocks=%d in=%d out=%d thinking=%d)",
 			stop, len(msg.Content), usage.InputTokens, usage.OutputTokens, countThinking(msg))
 	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	switch strings.ToLower(strings.TrimSpace(stop)) {
+	case "length", "max_tokens", "max_output_tokens":
+		return "", fmt.Errorf("压缩输出被截断（stop=%q in=%d out=%d）；未写摘要或成功缓存，原节点保留", stop, usage.InputTokens, usage.OutputTokens)
+	}
+	c.cacheCompression(key, body)
 	return body, nil
 }
 
@@ -737,8 +777,8 @@ func (c *Compactor) compress(ctx context.Context, g *coldGraph, b block, nodeByI
 // 单个子块失败仍然让整块失败(宁可重试也不要写半截摘要),但**成功的子块
 // 结果会被保留**,失败重试时不必从头再来。
 func (c *Compactor) compressChunked(ctx context.Context, g *coldGraph, b block, nodeByID map[int64]*db.Node) ([]string, error) {
-	limit := c.maxBlockMembers
-	if limit <= 0 || len(b.Members) <= limit {
+	blocks := c.compressionBlocks(b, nodeByID)
+	if len(blocks) == 1 {
 		body, err := c.compress(ctx, g, b, nodeByID)
 		if err != nil {
 			return nil, err
@@ -746,7 +786,7 @@ func (c *Compactor) compressChunked(ctx context.Context, g *coldGraph, b block, 
 		return []string{body}, nil
 	}
 	// 子块数：按 limit 切分，最后一块可能不满。
-	nSubs := (len(b.Members) + limit - 1) / limit
+	nSubs := len(blocks)
 	type subResult struct {
 		body string
 		err  error
@@ -760,14 +800,14 @@ func (c *Compactor) compressChunked(ctx context.Context, g *coldGraph, b block, 
 		wg.Add(1)
 		go func(k int) {
 			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
-			i := k * limit
-			j := i + limit
-			if j > len(b.Members) {
-				j = len(b.Members)
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				subs[k].err = ctx.Err()
+				return
 			}
-			sub := block{Members: b.Members[i:j], Anchors: b.Anchors}
+			defer func() { <-sem }()
+			sub := blocks[k]
 			body, err := c.compress(ctx, g, sub, nodeByID)
 			subs[k] = subResult{body: body, err: err}
 		}(k)

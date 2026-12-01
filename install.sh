@@ -810,6 +810,7 @@ services:
       # 装机代理：宿主环境页的「一键安装」和后台情报同步用。Docker 形态没有
       # config.json，只能走环境变量；服务端读它作为数据库 setting 的兜底。
       GONDAR_INSTALL_PROXY: \${GONDAR_INSTALL_PROXY:-}
+      GONDAR_KEY_DIR: /app/keys
     ports:
       - "${PORT}:8787"
       - "127.0.0.1:${PROXY_PORT}:8788"
@@ -818,11 +819,13 @@ services:
       # - "4444-4450:4444-4450"
     volumes:
       - ./data:/app/data
+      - keys:/app/keys
       - ./skills:/app/skills
     restart: unless-stopped
 
 volumes:
   pgdata:
+  keys:
 COMPOSE
 
   ok "已生成 $INSTALL_DIR/docker-compose.yml"

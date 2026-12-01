@@ -3,9 +3,11 @@ package llm
 import (
 	"bytes"
 	"context"
-	"fmt"
+	"errors"
 	"io"
+	"math/rand/v2"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -26,6 +28,9 @@ func doStream(ctx context.Context, cfg Config, url string, body []byte, setHeade
 	}
 	retries := cfg.retries()
 	for attempt := 0; ; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 		if err != nil {
 			return nil, err
@@ -37,28 +42,61 @@ func doStream(ctx context.Context, cfg Config, url string, body []byte, setHeade
 			return resp, nil
 		}
 
-		retryable := false
-		switch {
-		case err != nil:
-			retryable = ctx.Err() == nil // transient network error (not cancellation)
-		case isRetryableStatus(resp.StatusCode):
-			retryable = true
-		}
-		if attempt >= retries || !retryable {
-			if err != nil {
-				return nil, err
-			}
+		var failure error = err
+		var httpFailure *HTTPError
+		if resp != nil {
 			data, _ := io.ReadAll(resp.Body)
 			resp.Body.Close()
-			return nil, fmt.Errorf("%s: status %d: %s", errPrefix, resp.StatusCode, strings.TrimSpace(string(data)))
+			if err == nil {
+				retryable := cfg.retryHTTPStatus(resp.StatusCode)
+				httpFailure = &HTTPError{StatusCode: resp.StatusCode, Header: resp.Header.Clone(), Body: strings.TrimSpace(string(data)), prefix: errPrefix, retryable: &retryable}
+				failure = httpFailure
+			}
 		}
-		if resp != nil {
-			resp.Body.Close()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
 		}
-		if !backoffSleep(ctx, cfg.retryDelay(attempt)) {
+		if attempt >= retries || errors.Is(failure, context.Canceled) || (httpFailure != nil && !httpFailure.Retryable()) {
+			return nil, failure
+		}
+		delay := cfg.retryDelay(attempt)
+		if cfg.RetryInterval <= 0 {
+			delay = jitterDelay(delay)
+		}
+		if httpFailure != nil {
+			if cooldown, valid := retryAfterDelay(httpFailure.Header, time.Now()); valid {
+				// Never shorten a server cooldown to our local limit. Hand the
+				// original failure to the host instead of retrying too early.
+				if cooldown > maxRetryAfterWait {
+					return nil, failure
+				}
+				if end, ok := ctx.Deadline(); ok && cooldown > 0 && cooldown >= time.Until(end) {
+					return nil, failure
+				}
+				if cooldown > delay {
+					delay = cooldown
+				}
+			}
+		}
+		// An operator/default backoff may outlive this call. Let cancellation
+		// interrupt that wait so the host retains its timeout diagnosis; only
+		// an unserviceable server cooldown above returns the HTTP failure early.
+		if !backoffSleep(ctx, delay) {
 			return nil, ctx.Err() // context cancelled during backoff
 		}
 	}
+}
+
+func (cfg Config) retryHTTPStatus(code int) bool {
+	if code < 400 || code > 599 || code == 400 || code == 401 || code == 403 || code == 413 {
+		return false
+	}
+	if cfg.HTTPRetryPolicy != nil {
+		if retry, matched := cfg.HTTPRetryPolicy(code); matched {
+			return retry
+		}
+	}
+	return isRetryableStatus(code)
 }
 
 func isRetryableStatus(code int) bool {
@@ -77,11 +115,54 @@ func isRetryableStatus(code int) bool {
 // expBackoff is the default retry ladder: 0.5s, 1s, 2s, … capped at 8s. Used
 // whenever the caller did not pin a fixed interval on the Config.
 func expBackoff(attempt int) time.Duration {
-	d := 500 * time.Millisecond * (1 << attempt)
-	if d > 8*time.Second {
-		d = 8 * time.Second
+	if attempt >= 4 {
+		return 8 * time.Second
 	}
-	return d
+	if attempt < 0 {
+		attempt = 0
+	}
+	return 500 * time.Millisecond << attempt
+}
+
+// maxRetryAfterWait bounds only how long this layer accepts a server-supplied
+// cooldown. A longer cooldown is returned to the host unchanged, never clamped.
+const maxRetryAfterWait = 60 * time.Second
+
+func retryAfterDelay(header http.Header, now time.Time) (time.Duration, bool) {
+	v := strings.TrimSpace(header.Get("Retry-After"))
+	if v == "" {
+		return 0, false
+	}
+	digits := true
+	for _, r := range v {
+		if r < '0' || r > '9' {
+			digits = false
+			break
+		}
+	}
+	if digits {
+		seconds, err := strconv.ParseUint(v, 10, 64)
+		if err != nil || seconds > uint64(maxRetryAfterWait/time.Second) {
+			// Compare before converting seconds to a duration: a valid, very
+			// large delta must not overflow into an immediate retry.
+			return maxRetryAfterWait + time.Second, true
+		}
+		return time.Duration(seconds) * time.Second, true
+	}
+	if date, err := http.ParseTime(v); err == nil {
+		return max(0, date.Sub(now)), true
+	}
+	return 0, false
+}
+
+// jitterDelay uses equal jitter only for the default retry ladder. Explicit
+// operator intervals remain fixed, and a valid Retry-After remains a minimum.
+func jitterDelay(base time.Duration) time.Duration {
+	if base <= 0 {
+		return 0
+	}
+	half := base / 2
+	return half + time.Duration(rand.Int64N(int64(base-half)+1))
 }
 
 // backoffSleep waits d, interruptible by ctx. Returns false if the context was
