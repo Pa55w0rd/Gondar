@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { instantiateTaskScene, normalizeSceneTargets, taskTemplateNeedsTarget } from "./task-scene-templates.ts";
+import { instantiateTaskScene, normalizeSceneTargets, taskTemplateFormDefaults, taskTemplateNeedsTarget } from "./task-scene-templates.ts";
 
 const scene = (kind) => ({
   input_kind: kind,
@@ -74,4 +74,59 @@ test("copied custom templates keep target substitution without inheriting builti
   assert.equal(rendered.goal, "verify literal $& target");
   assert.equal(rendered.scene, undefined);
   assert.equal(taskTemplateNeedsTarget({ description: "ordinary", goal: "task" }), false);
+});
+
+test("continuous scene keeps configured timeout, including unlimited, while selecting continuous coverage", () => {
+  const preset = { ...scene("text"), inherit_timeout: true, completion_mode: "continuous" };
+  for (const timeoutMin of ["0", "240", "1.5"]) {
+    const current = { timeoutMin, completionMode: "objective", seedFirstIntent: true, coverageEnabled: false };
+    const applied = taskTemplateFormDefaults({ builtin_key: "api_security", scene: preset }, current);
+    assert.equal(applied.timeoutMin, timeoutMin);
+    assert.equal(applied.completionMode, "continuous");
+    assert.equal(applied.seedFirstIntent, false);
+    assert.equal(applied.coverageEnabled, true);
+    assert.equal(current.completionMode, "objective");
+    assert.equal(preset.timeout_seconds, 1800);
+  }
+});
+
+test("objective scene still applies its explicit suggestion instead of inheriting timeout", () => {
+  const applied = taskTemplateFormDefaults(
+    { builtin_key: "ctf", scene: { ...scene("text"), seed_first_intent: true, completion_mode: "objective" } },
+    { timeoutMin: "240", completionMode: "continuous", seedFirstIntent: false, coverageEnabled: false },
+  );
+  assert.equal(applied.timeoutMin, "30");
+  assert.equal(applied.completionMode, "objective");
+  assert.equal(applied.seedFirstIntent, true);
+});
+
+test("builtin scene retains task category and scope rules, custom template explicitly supplies its own", () => {
+  const rules = [{ action: "block", kind: "domain", pattern: "excluded.example.test", note: "keep boundary", enabled: true }];
+  const current = {
+    timeoutMin: "240", completionMode: "continuous", seedFirstIntent: false,
+    coverageEnabled: true, categoryID: 12, interceptRules: rules,
+  };
+  const builtin = taskTemplateFormDefaults({ builtin_key: "api_security", category_id: null, intercept_rules: [] }, current);
+  assert.equal(builtin.categoryID, 12);
+  assert.equal(builtin.interceptRules, rules);
+  const custom = taskTemplateFormDefaults({ category_id: 23, intercept_rules: [] }, current);
+  assert.equal(custom.categoryID, 23);
+  assert.deepEqual(custom.interceptRules, []);
+  assert.equal(custom.timeoutMin, "240");
+  assert.equal(custom.completionMode, "continuous");
+  assert.equal(current.interceptRules, rules);
+});
+
+test("specialist scene preserves structured scope literally and does not mutate its source", () => {
+  const target = "包：test.apk；后端：https://api.example.test；角色A/角色B；范围说明 $&";
+  const template = {
+    id: 20, name: "APP", builtin_key: "mobile_app",
+    description: "对象 {{target}}", goal: "交付 {{target}}",
+    scene: { ...scene("text"), inherit_timeout: true, completion_mode: "continuous" },
+  };
+  const rendered = instantiateTaskScene(template, target);
+  assert.equal(rendered.description, `对象 ${target}`);
+  assert.equal(rendered.goal, `交付 ${target}`);
+  assert.equal(rendered.scene.inherit_timeout, true);
+  assert.equal(template.description, "对象 {{target}}");
 });

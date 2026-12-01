@@ -1,4 +1,29 @@
-import type { TaskScenePreset, TaskTemplate } from "@/lib/types";
+import type { AssetInterceptRuleInput, TaskScenePreset, TaskTemplate } from "@/lib/types";
+
+export function taskTemplateFormDefaults(
+  template: TaskTemplate,
+  current: {
+    timeoutMin: string;
+    completionMode: "objective" | "continuous";
+    seedFirstIntent: boolean;
+    coverageEnabled: boolean;
+    categoryID: number | undefined;
+    interceptRules: AssetInterceptRuleInput[];
+  },
+) {
+  const scene = template.scene;
+  return {
+    ...current,
+    categoryID: template.builtin_key ? current.categoryID : template.category_id ?? undefined,
+    interceptRules: template.builtin_key ? current.interceptRules : template.intercept_rules ?? [],
+    ...(scene ? {
+      timeoutMin: scene.inherit_timeout ? current.timeoutMin : String(scene.timeout_seconds / 60),
+      completionMode: scene.completion_mode ?? "objective",
+      seedFirstIntent: scene.seed_first_intent,
+      coverageEnabled: scene.coverage_enabled,
+    } : {}),
+  };
+}
 
 function domainName(raw: string): string {
   if (/[\s/:?#@\\*%]/.test(raw)) throw new Error("域名清单每行只填精确主机名，不含通配、URL路径或端口");

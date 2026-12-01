@@ -70,7 +70,9 @@ export function TaskSceneDialog({
             <FieldDescription>
               {template?.scene ? (
                 <>
-                  建议时限 {Math.round(template.scene.timeout_seconds / 60)} 分钟；
+                  {template.scene.inherit_timeout
+                    ? "沿用当前任务时限；"
+                    : `建议时限 ${Math.round(template.scene.timeout_seconds / 60)} 分钟；`}
                   {scene?.seed_first_intent ? "优先直接开跑，复杂说明仍先规划" : "先规划后执行"}。均可在任务高级参数调整。
                 </>
               ) : (

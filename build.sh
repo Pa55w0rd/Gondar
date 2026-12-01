@@ -208,7 +208,7 @@ package_binary() {
   cp third_party/norma/LICENSE third_party/norma/GONDAR_NOTICE.md third_party/norma/UPSTREAM_FILES.json "$package_root/third_party/norma/"
   mkdir -p "$package_root/docs"
   cp docs/0.4.0-changes.md docs/0.4.2-changes.md docs/0.4.3-changes.md docs/0.4.4-changes.md \
-    docs/独立检索与任务资料.md "$package_root/docs/"
+    docs/0.4.5-changes.md docs/场景预设.md docs/独立检索与任务资料.md "$package_root/docs/"
   if [ -f README.md ]; then cp README.md "$package_root/"; fi
   for notice in LICENSE NOTICE.md; do
     if [ -f "$notice" ]; then cp "$notice" "$package_root/"; fi

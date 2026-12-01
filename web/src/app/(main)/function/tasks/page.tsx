@@ -122,6 +122,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { api } from "@/lib/api";
+import { taskTemplateFormDefaults } from "@/lib/task-scene-templates";
 import { parseTaskMaxRounds } from "@/lib/task-rounds";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { type SortDirection, useStoredSortPreference } from "@/lib/sort-preference";
@@ -3449,14 +3450,15 @@ function CreateTaskSheet({
               onApply={(template) => {
                 setDescription(template.description);
                 setGoal(template.goal);
-                setCategoryID(template.category_id ?? undefined);
-                setInterceptRules(template.intercept_rules ?? []);
-                if (template.scene) {
-                  setTimeoutMin(String(template.scene.timeout_seconds / 60));
-				  setCompletionMode(template.scene.completion_mode ?? "objective");
-                  setSeedFirstIntent(template.scene.seed_first_intent);
-                  setCoverageEnabled(template.scene.coverage_enabled);
-                }
+                const defaults = taskTemplateFormDefaults(template, {
+                  timeoutMin, completionMode, seedFirstIntent, coverageEnabled, categoryID, interceptRules,
+                });
+                setCategoryID(defaults.categoryID);
+                setInterceptRules(defaults.interceptRules);
+                setTimeoutMin(defaults.timeoutMin);
+                setCompletionMode(defaults.completionMode);
+                setSeedFirstIntent(defaults.seedFirstIntent);
+                setCoverageEnabled(defaults.coverageEnabled);
                 setUploadCount(0);
               }}
               portalContainer={sheetContentRef}

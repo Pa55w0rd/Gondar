@@ -76,6 +76,7 @@ export interface TaskScenePreset {
   input_kind: "text" | "host" | "domains" | "ips";
   max_targets: number;
   timeout_seconds: number;
+  inherit_timeout?: boolean; // 应用场景时沿用当前任务时限
   seed_first_intent: boolean;
   coverage_enabled: boolean;
 }
