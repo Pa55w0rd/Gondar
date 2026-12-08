@@ -72,12 +72,29 @@ func coldDigestsRecent(store *db.ExplorationStore, cap int) (shown []map[string]
 	sort.Slice(items, func(i, j int) bool { return items[i].freshness > items[j].freshness })
 	for i, it := range items {
 		if i < cap {
+			// Rebuild from owning source nodes even for pre-existing digests.
+			// A stale or incorrect LLM body cannot rewrite the condition cards.
+			ms, _ := store.DigestMembers(it.id)
+			it.entry["verification_conditions"] = digestVerificationConditions(store, ms)
+			it.entry["verification_scope"] = "member_revisions; 核对最新状态用list_verifications；正文不能扩大条件卡范围"
 			shown = append(shown, it.entry)
 		} else {
 			moreIDs = append(moreIDs, it.id)
 		}
 	}
 	return shown, moreIDs
+}
+
+func digestVerificationConditions(store *db.ExplorationStore, ids []int64) any {
+	nodes, err := store.NodesByIDs(ids)
+	if err != nil {
+		return map[string]any{"unavailable": true, "next_step": "展开成员读取原件；不可据摘要排除其他条件"}
+	}
+	byID := make(map[int64]*db.Node, len(nodes))
+	for _, n := range nodes {
+		byID[n.ID] = n
+	}
+	return verificationConditions(ids, byID)
 }
 
 // hiddenMembersFor returns a predicate telling whether a member is hidden (folded
@@ -120,7 +137,7 @@ func (t *ToolSet) resolveDigest(id int64) (*db.Node, *db.ExplorationStore, int64
 // ReadOnly/Concurrent 标记，调度层把它当写工具串行化并按写权限拦截。
 func (t *ToolSet) expandDigest() actool.CoreTool {
 	return t.readExpTool("expand_digest",
-		"展开一个 cold digest：返回它折叠的成员紧凑列表（id/summary/state/confidence），与概览 recent_facts/recent_done_intents 同形状。要某条完整细节/证据用 node_detail(member_id)。",
+		"展开一个 cold digest：返回成员紧凑列表及原件生成的完整verification条件卡（身份/输入/状态/前提/观察/证据引用/修订），与概览recent_facts同形状。卡对应成员修订，最新状态用list_verifications；正文不能扩大卡的范围。其他完整细节用node_detail(member_id)。",
 		map[string]any{
 			"type": "object",
 			"properties": map[string]any{

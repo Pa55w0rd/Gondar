@@ -141,9 +141,10 @@ func (d *DB) DeleteTaskProgress(taskID string) error {
 }
 
 // CountExplorationProgress 精确统计某探索图的 fact/finding 数（不用列表上限）。
+// 纯覆盖计划不是执行成果，不因计划增删重置任务防空转的空闲轮数。
 func (d *DB) CountExplorationProgress(expID int64) (facts, findings int64, err error) {
 	err = d.QueryRow(`
-SELECT COUNT(*) FILTER (WHERE kind='fact'), COUNT(*) FILTER (WHERE kind='finding')
+SELECT COUNT(*) FILTER (WHERE kind='fact' AND NOT (payload ? 'coverage_plan')), COUNT(*) FILTER (WHERE kind='finding')
 FROM exploration_nodes WHERE exploration_id=$1`, expID).Scan(&facts, &findings)
 	return
 }

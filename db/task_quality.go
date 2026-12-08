@@ -11,14 +11,15 @@ import (
 // TaskQuality is a read-only delivery snapshot, not a score or a completion rule.
 // Its denominator is this task's recorded goals/findings, never all possible tests.
 type TaskQuality struct {
-	TaskID       string               `json:"task_id"`
-	GeneratedAt  time.Time            `json:"generated_at"`
-	Goals        TaskQualityGoals     `json:"goals"`
-	Findings     TaskQualityFindings  `json:"findings"`
-	Reviews      TaskQualityReviews   `json:"reviews"`
-	Resources    TaskQualityResources `json:"resources"`
-	BlockerTotal int64                `json:"blocker_total"`
-	Blockers     []TaskQualityBlocker `json:"blockers"`
+	TaskID               string                  `json:"task_id"`
+	GeneratedAt          time.Time               `json:"generated_at"`
+	Goals                TaskQualityGoals        `json:"goals"`
+	Findings             TaskQualityFindings     `json:"findings"`
+	Reviews              TaskQualityReviews      `json:"reviews"`
+	Resources            TaskQualityResources    `json:"resources"`
+	VerificationCoverage *CoverageReconciliation `json:"verification_coverage,omitempty"`
+	BlockerTotal         int64                   `json:"blocker_total"`
+	Blockers             []TaskQualityBlocker    `json:"blockers"`
 }
 
 type TaskQualityGoals struct {
@@ -114,6 +115,11 @@ func (d *DB) TaskQuality(ctx context.Context, taskID int64) (*TaskQuality, error
 	if err != nil {
 		return nil, err
 	}
+	q.VerificationCoverage, err = reconcileCoverage(ctx, tx, expID, 0, 0)
+	if err != nil {
+		return nil, err
+	}
+	q.VerificationCoverage.FollowupCandidates = nil // delivery needs totals; detailed evidence is read on demand
 	err = tx.QueryRowContext(ctx, `SELECT count(*),count(*) FILTER(WHERE has_evidence),
  count(*) FILTER(WHERE NOT has_evidence) FROM (
  SELECT (`+taskQualityGoalProofSQL+`) AS has_evidence FROM exploration_nodes g

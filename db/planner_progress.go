@@ -25,7 +25,7 @@ FROM exploration_nodes WHERE exploration_id=$1 AND kind='fact' AND payload ? 've
 ORDER BY payload#>>'{verification,id}',id DESC
 ), facts AS (
 SELECT DISTINCT 'fact:'||md5((payload - 'timestamp' - 'updated_at' - 'observed_at' - 'created_at' - 'last_seen_at')::text) AS fingerprint
-FROM exploration_nodes WHERE exploration_id=$1 AND kind='fact' AND NOT (payload ? 'verification')
+FROM exploration_nodes WHERE exploration_id=$1 AND kind='fact' AND NOT (payload ? 'verification') AND NOT (payload ? 'coverage_plan')
 AND COALESCE(payload->>'confidence','observed')<>'inferred' AND btrim(COALESCE(payload->>'evidence',''))<>''
 UNION
 SELECT 'case:'||COALESCE(v->>'id','')||':'||COALESCE(v->>'content_digest','') FROM latest_verification

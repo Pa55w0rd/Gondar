@@ -28,7 +28,7 @@ func (t *ToolSet) recoverPlannerWait(ctx context.Context, wait PlannerWait, emit
 	if ctx.Err() == nil {
 		overview := t.graphOverviewData()
 		current := map[string]any{}
-		for _, key := range []string{"goals", "frontier_open", "open_intents", "running_intents", "recent_facts", "recent_done_intents", "hints", "scope", "coverage", "verification"} {
+		for _, key := range []string{"goals", "frontier_open", "open_intents", "running_intents", "recent_facts", "recent_done_intents", "hints", "scope", "coverage", "verification", "verification_coverage"} {
 			if value, exists := overview[key]; exists {
 				current[key] = value
 			}

@@ -92,6 +92,13 @@ func (w PlannerWait) Validate(ctx context.Context, store *db.ExplorationStore) e
 	if page.LatestStates[db.VerificationNotTested] > 0 {
 		return fmt.Errorf("仍有登记为未测的候选；先核对其是否可执行或按真实原因记录受阻")
 	}
+	coverage, err := store.ReconcileCoverage(ctx, 0, 0)
+	if err != nil {
+		return err
+	}
+	if coverage.States[db.VerificationNotTested] > 0 {
+		return fmt.Errorf("覆盖计划仍有未测格；先对账、核对可执行性或按真实回执登记受阻，不能把没有记录当已验证")
+	}
 	return nil
 }
 

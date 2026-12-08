@@ -573,11 +573,12 @@ func digestPayload(body string, b block, nodeByID map[int64]*db.Node, generation
 		}
 	}
 	return map[string]any{
-		"body":       body,
-		"member_ids": map[string]any{"facts": facts, "intents": intents},
-		"anchor_ids": b.Anchors,
-		"generation": generation,
-		"signature":  signature,
+		"body":                    body,
+		"verification_conditions": verificationConditions(b.Members, nodeByID),
+		"member_ids":              map[string]any{"facts": facts, "intents": intents},
+		"anchor_ids":              b.Anchors,
+		"generation":              generation,
+		"signature":               signature,
 	}
 }
 
@@ -659,6 +660,10 @@ func buildCompressionInput(g *coldGraph, b block, nodeByID map[int64]*db.Node) s
 		}
 		sb.WriteString(line)
 		sb.WriteByte('\n')
+		if card := verificationCondition(n); card != nil {
+			raw, _ := json.Marshal(card)
+			fmt.Fprintf(&sb, "  验证条件卡（程序保留，此节点修订，不是最新状态保证）：%s\n", raw)
+		}
 	}
 	// internal edges among members
 	var edgeLines []string
@@ -849,6 +854,7 @@ const compressionSystemPrompt = `你在压缩一组【彼此关联】的探索�
 1. 综合、不罗列：顺着关系把因果串起来（哪个事实催生哪个意图、哪条意图产出了哪个结论），讲成"这一片探索得出了什么"，不要把每条 summary 抄一遍。
 2. 保留区分度：彼此不同的结论分别说清，别揉成一句笼统的话。
 3. 保留证据强度：带 confidence 的结论标出 observed / inferred；inferred 的否定/存疑结论要点明它只是推断、可复核，别写成定论。
+   验证条件卡由程序从原件保留，不得让正文扩大其适用范围：403/401只说明该身份、输入、表示法和前提下的观察，不能写成整接口不可达或整类安全。卡中的修订、状态、前提、阻塞和原件引用优先于正文；不同条件分别保留。历史修订需用list_verifications核对最新结论。
 4. 带上 id：每条结论后标注来源节点 id（如"…（#12,#28）"），让规划者能按 id 还原原节点。
 5. 正向陈述、只写输入里有的：不脑补、不引入输入中没有的判断。
 6. 长度随内容自适应：结论少就短，多且互不相同就写够——但整体显著短于所有输入 summary 的总和。

@@ -112,7 +112,8 @@ func (t *ToolSet) listVerifications() actool.CoreTool {
 	return t.readExpTool("list_verifications",
 		"读取本任务验证账本，默认每个稳定id只取最新修订，统计仅指已登记格，不代表全部测试面覆盖。"+
 			"默认返回紧凑状态/范围/观察，带id时读取单格完整证据与revision供增量更新；include_history=true需id，返回历史摘要与node_id，可用node_detail读旧证据。"+
-			"not_tested、blocked、missing_prerequisite、inconclusive都不能当安全或已完成；单格negative不能扩大成整类安全。",
+			"not_tested、blocked、missing_prerequisite、inconclusive都不能当安全或已完成；单格negative不能扩大成整类安全。"+
+			"不指定id时还返回coverage计划与实际对账：计划修订、逐格状态、缺口和计划外记录；coverage_offset分页。没有声明计划时分母未知，不能认定覆盖完成。",
 		obj(map[string]any{
 			"id":              str("record_verification返回的稳定id；指定后可读取一格的最新证据"),
 			"state":           str("可选按not_tested/blocked/missing_prerequisite/negative/confirmed/inconclusive过滤"),
@@ -120,6 +121,7 @@ func (t *ToolSet) listVerifications() actool.CoreTool {
 			"before":          idp("分页游标，使用上一页next_before"),
 			"limit":           intp("默认10，最多50；历史最多20"),
 			"include_history": map[string]any{"type": "boolean", "description": "仅对指定id读取修订历史，默认false"},
+			"coverage_offset": intp("覆盖计划与实际验证对账的分页偏移，默认0；按coverage.next_offset续读，编辑计划或结果后从0重读；与账本before游标独立"),
 		}),
 		func(ctx context.Context, input json.RawMessage) (actool.Result, error) {
 			var in struct {
@@ -129,6 +131,7 @@ func (t *ToolSet) listVerifications() actool.CoreTool {
 				Before         int64  `json:"before"`
 				Limit          int    `json:"limit"`
 				IncludeHistory bool   `json:"include_history"`
+				CoverageOffset int    `json:"coverage_offset"`
 			}
 			if err := json.Unmarshal(input, &in); err != nil {
 				return actool.Errorf(fmt.Sprintf("验证列表参数无效：%v", err)), nil
@@ -153,6 +156,10 @@ func (t *ToolSet) listVerifications() actool.CoreTool {
 			if in.ID != "" && !in.IncludeHistory {
 				return jsonResult(page)
 			}
+			coverage, err := t.ts.ReconcileCoverage(ctx, in.CoverageOffset, in.Limit)
+			if err != nil {
+				return actool.Errorf(fmt.Sprintf("覆盖对账读取失败，不能据此认定覆盖完成：%v", err)), nil
+			}
 			cases := make([]map[string]any, 0, len(page.Cases))
 			for _, record := range page.Cases {
 				observation := []rune(record.Observation)
@@ -167,6 +174,6 @@ func (t *ToolSet) listVerifications() actool.CoreTool {
 			return jsonResult(map[string]any{"cases": cases, "total": page.Total,
 				"recorded_cases": page.RecordedCases, "latest_states": page.LatestStates,
 				"has_more": page.HasMore, "next_before": page.NextBefore,
-				"scope": page.Scope, "unrecorded_cases": "unknown"})
+				"scope": page.Scope, "unrecorded_cases": "unknown", "coverage": coverage})
 		})
 }

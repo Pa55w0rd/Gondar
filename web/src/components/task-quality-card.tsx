@@ -4,6 +4,7 @@ import * as React from "react";
 
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { VerificationCoverageSummary } from "@/components/verification-coverage-summary";
 import { api } from "@/lib/api";
 import type { TaskQuality } from "@/lib/task-quality";
 
@@ -101,6 +102,9 @@ export function TaskQualityCard({ taskId }: { taskId: string }) {
                 </dd>
               </div>
             </dl>
+            {quality.verification_coverage && (
+              <VerificationCoverageSummary coverage={quality.verification_coverage} />
+            )}
             <div className="space-y-2">
               <p className="font-medium">当前证据复核</p>
               <div className="flex flex-wrap gap-2">

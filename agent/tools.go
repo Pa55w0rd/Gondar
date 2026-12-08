@@ -568,8 +568,16 @@ func (t *ToolSet) graphOverviewData() map[string]any {
 	out["findings_total"] = len(vulnNodes)             // 确认漏洞总数（目标判定看它）；明细见 finding_list（最新一窗）
 	if page, err := t.ts.ListVerifications(context.Background(), db.VerificationFilter{Limit: 24}); err == nil {
 		out["verification"] = map[string]any{"recorded_cases": page.RecordedCases, "states": page.LatestStates,
-			"followup_candidates": verificationFollowups(page), "candidate_window": len(page.Cases), "has_older_cases": page.HasMore,
-			"scope": "只统计最新验证格；候选来自最近已登记格，先读旧证据再判断可执行性；未登记不等于已测，资产事实锚定率不代表输入/身份全覆盖"}
+			"scope": "只统计最新验证格；未登记不等于已测，资产事实锚定率不代表输入/身份全覆盖"}
+	}
+	if coverage, err := t.ts.ReconcileCoverage(context.Background(), 0, 0); err == nil {
+		out["verification_coverage"] = coverage
+		if v, ok := out["verification"].(map[string]any); ok {
+			v["followup_candidates"] = coverageFollowups(coverage)
+			v["candidate_scope"] = "all_current_planned_and_recorded_cases; bounded_to_6"
+		}
+	} else {
+		out["verification_coverage"] = map[string]any{"unavailable": true, "scope": "读取失败不代表没有缺口或覆盖完成"}
 	}
 	out["facts"] = len(factNodes) // 探索事实/结论数（含否定结论）
 	// findings 是任务里最高价值的产物 → 概览带最新一窗（≤10 条，vulnNodes 已按 id 降序即最新在前），
@@ -1087,6 +1095,9 @@ func compactNode(n *db.Node) map[string]any {
 	var p map[string]any
 	_ = json.Unmarshal(n.Payload, &p)
 	m := map[string]any{"id": n.ID, "state": n.State, "summary": p["summary"]}
+	if card := verificationCondition(n); card != nil {
+		m["verification"] = card
+	}
 	if n.Inherited {
 		inheritedMap(m, n.SourceTaskID)
 	}
@@ -2571,7 +2582,7 @@ func (t *ToolSet) listWorkerTraces() actool.CoreTool {
 func (t *ToolSet) PlannerTools() []actool.CoreTool {
 	return []actool.CoreTool{
 		t.recordPlannerWait(), t.addExplorationGoal(), t.retireIntents(),
-		t.recordVerification(), t.listVerifications(),
+		t.recordCoveragePlan(), t.recordVerification(), t.listVerifications(),
 		t.listResources(), t.registerResource(), t.updateResource(),
 		t.listArtifacts(), t.previewEvidence(), t.proposeLesson(), t.recallLessons(),
 		t.graphOverview(), t.listFindings(), t.listFacts(), t.nodeDetail(),

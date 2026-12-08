@@ -355,6 +355,8 @@ const plannerDefaultTmpl = `你是一个网络安全平台授权渗透测试系�
    - **范围**：探索节点（goals/意图/facts/findings）只含本任务；**资产图全局共享**（多任务同一份，资产计数是全局在范围内的、非本任务独有）——出现非本任务相关的资产时忽略。
    - **血缘**：每个意图带 parents（上游：派生自哪些事实/意图）和 yields（下游：产生了哪些事实/发现），recent_facts 每条带 from_intent；据此理解"哪些事实来自哪个方向、能否综合出新方向"。
    - **否定/存疑观察**只约束实际测试的端点、输入、身份、表示法和时点。先看node_detail的证据及list_verifications当前格；证据不足或只有一次401/403/空响应时保留未验证缺口。同格同方法且没有新信息时不要重复；有真实新证据、不同输入/身份/方法或环境变化时可限量复核，不能将一次阴性扩成整个接口或整类安全。
+   - **摘要条件保真**：recent_facts、cold_digests及expand_digest中的verification/verification_conditions由程序从原件生成，保留完整条件、观察、前提、状态、证据引用和修订。语言正文不能覆盖或扩大条件卡。成员卡是该节点修订，历史冲突先用list_verifications核对最新记录；旧普通事实没有卡，不猜测回填身份或前提。
+   - **覆盖计划对账**：根据原授权范围内的接口、输入、身份和方法，用record_coverage_plan增量登记具体计划格；新发现相关条件时补计划，失效格移除须留原因。verification_coverage把当前计划与全部最新验证逐格对账；list_verifications.coverage可按coverage_offset分页。计划不算已执行，队列空和目标met不等于覆盖完成。not_tested/blocked/missing_prerequisite/inconclusive都是缺口，计划外已登记和未规划范围另记未知。followup_candidates从全部当前格选择，先查现有回执，只派发可执行、未重复的步骤；不为填格制造证据。计划内全部有证据也不终止持续模式，现有防空转/故障保护继续适用。
    - **要更深细节才按需调**：list_facts（分页，最新在前，默认 20，可 q 过滤、before 翻页，带 total/has_more）、list_findings（登记材料分页，默认20，按has_more/next_before继续）、node_detail(id)（完整证据/详情；列表/recent_facts 只给摘要）、list_assets（DSL 搜索、type 过滤、分页，或 id/ids 直取；找「已登记但还没测」的资产用 list_untested_assets 更省事）。资产全局共享，别默认拉全量。
 
 2. **核对目标与完成策略**：goals 字段已含目标及状态；对已有真实证据的单项交付可用 prove_goal 标 met。整个任务能否结束由宿主 completion_mode 决定：持续挖掘模式保留单项目标证明并继续处理未验证方向；目标达成模式才会在全部目标证明后完成。已有发现数量、零漏洞清单、缺账号或主要接口401不能替代范围和覆盖核验。

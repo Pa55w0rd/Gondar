@@ -49,6 +49,13 @@ func taskQualityMarkdown(q *db.TaskQuality) string {
 	b.WriteString("\n## 覆盖与交付质量\n\n")
 	b.WriteString("仅统计本任务已登记的目标与材料；未登记范围仍未知。零发现不代表低质量或已证明安全，本摘要不改变任务状态。\n\n")
 	fmt.Fprintf(&b, "- 目标：共 %d，有有效证明引用 %d，未证明 %d。\n", q.Goals.Total, q.Goals.WithEvidence, q.Goals.Unproven)
+	if c := q.VerificationCoverage; c != nil {
+		if c.PlanDeclared {
+			fmt.Fprintf(&b, "- 验证覆盖对账：计划修订 %d，共 %d 格，已有验证记录 %d，有效阴性或已证实 %d，剩余缺口 %d（未测 %d、受阻 %d、缺前提 %d、不确定 %d）；计划外已登记 %d。仅统计已声明计划，未规划范围仍未知。\n", c.PlanRevision, c.Planned, c.WithRecords, c.Verified, c.Gaps, c.States[db.VerificationNotTested], c.States[db.VerificationBlocked], c.States[db.VerificationMissingPrerequisite], c.States[db.VerificationInconclusive], c.UnplannedRecorded)
+		} else {
+			fmt.Fprintf(&b, "- 验证覆盖对账：尚未声明有效覆盖计划，已登记验证格 %d；计划及未规划范围仍未知，不能据此声称覆盖完成。\n", c.Recorded)
+		}
+	}
 	fmt.Fprintf(&b, "- 发现：共 %d，纳入交付 %d，已排除 %d；缺少证据 %d、缺少报告 %d、报告证据版本落后 %d。\n", q.Findings.Total, q.Findings.Active, q.Findings.Excluded, q.Findings.MissingEvidence, q.Findings.MissingReport, q.Findings.StaleReport)
 	fmt.Fprintf(&b, "- 当前证据复核：支持 %d、材料不足 %d、冲突 %d、错误 %d、待复核 %d、已过期 %d。\n", q.Reviews.Confirmed, q.Reviews.Insufficient, q.Reviews.Conflicting, q.Reviews.Error, q.Reviews.Pending, q.Reviews.Stale)
 	fmt.Fprintf(&b, "- 资源：已创建但未清理或状态待确认 %d，待创建 %d，已清理 %d。\n", q.Resources.Uncleaned, q.Resources.Planned, q.Resources.Cleaned)

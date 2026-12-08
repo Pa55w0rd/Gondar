@@ -2,6 +2,7 @@ package agent
 
 import (
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"time"
 	"unicode/utf8"
@@ -74,6 +75,10 @@ func (c *Compactor) compressionBlocks(b block, nodes map[int64]*db.Node) []block
 	size := 0
 	for _, id := range b.Members {
 		n := len(compressionSummary(nodes[id], compactionNodeBytes)) + 192
+		if card := verificationCondition(nodes[id]); card != nil {
+			raw, _ := json.Marshal(card)
+			n += len(raw) + 128
+		}
 		if len(members) > 0 && (len(members) >= maxMembers || size+n > budget) {
 			out = append(out, block{Members: members, Anchors: b.Anchors})
 			members, size = nil, 0

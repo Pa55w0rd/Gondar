@@ -19,6 +19,17 @@ export interface TaskQuality {
     stale: number;
   };
   resources: { total: number; planned: number; uncleaned: number; cleaned: number };
+  verification_coverage?: {
+    plan_declared: boolean;
+    plan_revision: number;
+    planned: number;
+    with_records: number;
+    verified: number;
+    gaps: number;
+    recorded: number;
+    unplanned_recorded: number;
+    states: Record<string, number>;
+  };
   blocker_total: number;
   blockers: {
     kind: "goal" | "intent" | "verification" | "finding" | "resource" | "wait";
