@@ -35,7 +35,7 @@ func findingTitle(f *db.DBFinding) string {
 
 // FindingsMarkdown 把一批 findings 整合成一份汇总报告(摘要 + 按严重等级分组,
 // 每条含类别/状态/所属任务/证据/详细报告)。
-func FindingsMarkdown(fs []*db.DBFinding, generatedAt time.Time) string {
+func FindingsMarkdown(fs []*db.DBFinding, generatedAt time.Time, assetNames ...map[int64]string) string {
 	items := append([]*db.DBFinding(nil), fs...)
 	sortFindingsForExport(items)
 
@@ -66,6 +66,7 @@ func FindingsMarkdown(fs []*db.DBFinding, generatedAt time.Time) string {
 	b.WriteString("## 漏洞明细\n\n")
 	for i, f := range items {
 		fmt.Fprintf(&b, "### %d. [%s] %s\n\n", i+1, strings.ToUpper(nz(f.Severity, "info")), findingTitle(f))
+		writeFindingDeliveryMetadata(&b, f, markdownAssetNames(assetNames))
 		if f.VulnClass != "" {
 			fmt.Fprintf(&b, "- **类别**：%s\n", f.VulnClass)
 		}
@@ -97,9 +98,10 @@ func FindingsMarkdown(fs []*db.DBFinding, generatedAt time.Time) string {
 }
 
 // SingleFindingMarkdown 渲染单条漏洞为一份独立 Markdown(用于「一漏洞一文件」打包)。
-func SingleFindingMarkdown(f *db.DBFinding, generatedAt time.Time) string {
+func SingleFindingMarkdown(f *db.DBFinding, generatedAt time.Time, assetNames ...map[int64]string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# [%s] %s\n\n", strings.ToUpper(nz(f.Severity, "info")), findingTitle(f))
+	writeFindingDeliveryMetadata(&b, f, markdownAssetNames(assetNames))
 	if f.VulnClass != "" {
 		fmt.Fprintf(&b, "- **类别**：%s\n", f.VulnClass)
 	}
@@ -127,6 +129,64 @@ func SingleFindingMarkdown(f *db.DBFinding, generatedAt time.Time) string {
 	writeFindingReviewMarkdown(&b, f)
 	b.WriteString(findingTrafficMarkdown(f, true))
 	return b.String()
+}
+
+func findingDeliveryLines(f *db.DBFinding) []string {
+	reportVersion := "未绑定"
+	if strings.TrimSpace(f.Report) != "" && f.ReportEvidenceVersion >= 0 {
+		reportVersion = fmt.Sprint(f.ReportEvidenceVersion)
+	}
+	lines := []string{
+		fmt.Sprintf("原报告编号:#%d", f.ID),
+		fmt.Sprintf("当前证据版本:%d · 报告依据版本:%s", f.EvidenceVersion, reportVersion),
+	}
+	if f.TaskID != nil {
+		lines = append(lines, fmt.Sprintf("原任务编号:#%d", *f.TaskID))
+	}
+	if len(f.AssetIDs) == 0 {
+		lines = append(lines, "影响范围:尚未关联影响资产。")
+	}
+	switch {
+	case strings.TrimSpace(f.Report) == "":
+		lines = append(lines, "报告状态:尚无详细报告，测试前提、过程和整改建议待补充。")
+	case f.ReportEvidenceVersion < 0:
+		lines = append(lines, "报告状态:未绑定证据版本，报告依据待核对。")
+	case findingReportStale(f):
+		lines = append(lines, "报告状态:证据已更新，详细报告待核对。")
+	default:
+		lines = append(lines, "报告状态:详细报告已交付")
+	}
+	return lines
+}
+
+func findingReportStale(f *db.DBFinding) bool {
+	return strings.TrimSpace(f.Report) != "" && f.ReportEvidenceVersion >= 0 && f.EvidenceVersion != f.ReportEvidenceVersion
+}
+
+func markdownAssetNames(maps []map[int64]string) map[int64]string {
+	if len(maps) == 0 {
+		return nil
+	}
+	return maps[0]
+}
+
+var markdownAssetText = strings.NewReplacer(`\`, `\\`, "\r", " ", "\n", " ", "`", "\\`", "*", "\\*", "_", "\\_", "[", "\\[", "]", "\\]", "<", "\\<", ">", "\\>")
+
+func writeFindingDeliveryMetadata(b *strings.Builder, f *db.DBFinding, assetNames map[int64]string) {
+	for _, line := range findingDeliveryLines(f) {
+		fmt.Fprintf(b, "- %s\n", line)
+	}
+	if len(f.AssetIDs) > 0 {
+		labels := make([]string, 0, len(f.AssetIDs))
+		for _, id := range f.AssetIDs {
+			label := fmt.Sprintf("资产 #%d", id)
+			if name := strings.TrimSpace(assetNames[id]); name != "" {
+				label = markdownAssetText.Replace(name) + "（" + label + "）"
+			}
+			labels = append(labels, label)
+		}
+		fmt.Fprintf(b, "- 影响资产:%s\n", strings.Join(labels, "、"))
+	}
 }
 
 func findingReviewLines(f *db.DBFinding) []string {
@@ -235,7 +295,7 @@ func findingTrafficIDs(f *db.DBFinding) string {
 }
 
 func findingTrafficMarkdown(f *db.DBFinding, attachments bool) string {
-	stale := f.Report != "" && f.EvidenceVersion != f.ReportEvidenceVersion
+	stale := findingReportStale(f)
 	if len(f.TrafficBindings) == 0 && !stale {
 		return ""
 	}

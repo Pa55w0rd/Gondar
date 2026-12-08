@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"gondar/db"
@@ -480,15 +481,16 @@ func findingFromDB(f *db.DBFinding, assets map[int64]*db.Asset) FindingDTO {
 		ReportReview: f.ReportReview, ReportReviewStale: f.ReportReviewStale,
 		FindingID:    i64s(f.ID),
 		TrafficCount: f.TrafficCount, EvidenceVersion: f.EvidenceVersion, ReportEvidenceVersion: f.ReportEvidenceVersion,
-		ReportStale: f.Report != "" && f.EvidenceVersion != f.ReportEvidenceVersion, TrafficBindings: f.TrafficBindings,
-		VulnClass: f.VulnClass,
-		Name:      f.Name,
-		Severity:  f.Severity,
-		Status:    status,
-		Summary:   f.Summary,
-		Evidence:  f.Evidence,
-		Report:    f.Report,
-		TS:        rfc3339(f.CreatedAt),
+		ReportStale:     strings.TrimSpace(f.Report) != "" && f.ReportEvidenceVersion >= 0 && f.EvidenceVersion != f.ReportEvidenceVersion,
+		TrafficBindings: f.TrafficBindings,
+		VulnClass:       f.VulnClass,
+		Name:            f.Name,
+		Severity:        f.Severity,
+		Status:          status,
+		Summary:         f.Summary,
+		Evidence:        f.Evidence,
+		Report:          f.Report,
+		TS:              rfc3339(f.CreatedAt),
 	}
 	d.Assets = findingAssetDTOs(f.AssetIDs, assets)
 	if f.TaskID != nil {

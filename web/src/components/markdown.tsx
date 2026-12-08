@@ -47,10 +47,17 @@ const components: Components = {
   td: ({ node, ...p }) => <td className="border border-border px-2 py-1 align-top" {...p} />,
 };
 
-export function Markdown({ text }: { text: string }) {
+const reportComponents: Components = {
+  ...components,
+  // Report Markdown can contain target-controlled URLs. Evidence images are
+  // displayed separately through the task's attachment API.
+  img: ({ alt }) => <span className="text-muted-foreground">{alt ? `［图片：${alt}］` : "［图片］"}</span>,
+};
+
+export function Markdown({ text, suppressImages = false }: { text: string; suppressImages?: boolean }) {
   return (
     <div className="min-w-0 space-y-1.5 text-sm [&>*:first-child]:mt-0">
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
+      <ReactMarkdown remarkPlugins={[remarkGfm]} components={suppressImages ? reportComponents : components}>
         {text}
       </ReactMarkdown>
     </div>

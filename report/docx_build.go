@@ -42,6 +42,9 @@ type TaskDocxInput struct {
 	ArtifactImage func(id int64) (data []byte, caption string, ok bool)
 }
 
+// TaskAssetAppendixLimit 是 Word 附录每种资产类型最多列出的条目数。
+const TaskAssetAppendixLimit = 200
+
 func sevRankKey(f *db.DBFinding) int {
 	switch strings.ToLower(f.Severity) {
 	case "critical":
@@ -163,11 +166,10 @@ func BuildTaskDocx(in TaskDocxInput) *Docx {
 		d.Bullet(strings.Join(parts, "；"))
 	}
 	d.H2("方法论")
-	d.P("本次评估由 AI 多 Agent 自主渗透平台 Gondar 执行:规划 Agent 依据目标与资产态势派发探" +
-		"测意图,执行 Agent 以真实工具(nmap/httpx/nuclei/ffuf/sqlmap 等)完成侦察、漏洞验证" +
-		"与利用,全程流量经记录代理留痕;漏洞结论均要求可复现证据(PoC 命令/请求响应)支撑," +
-		"critical/high 级发现建议按复测记录进行独立复验。")
-	d.P("严重度评定参照 CVSS v3.1 结合业务影响人工校准;修复优先级建议见第四章。")
+	d.P("本报告由 Gondar 根据任务范围、已登记发现、报告正文和关联证据汇编。" +
+		"实际测试步骤、工具执行和验证范围以每条发现的材料与回执为依据。" +
+		"已有证据复核与复测分别展示，缺失或冲突的材料按对应状态说明。")
+	d.P("严重度沿用发现登记值。CVSS 评分与向量以原报告明确记载的内容为准，未登记时保持缺省。修复优先级建议见第四章。")
 	d.PageBreak()
 
 	// ── 三、漏洞明细:按类别分组折叠(类内按严重度降序),类别按条数降序──
@@ -183,6 +185,9 @@ func BuildTaskDocx(in TaskDocxInput) *Docx {
 				d.H3(fmt.Sprintf("3.%d.%d [%s] %s", gi+1, fi+1, SeverityCN(f.Severity), findingTitle(f)))
 			}
 			d.P(fmt.Sprintf("漏洞类别:%s", nz(f.VulnClass, "未分类")))
+			for _, line := range findingDeliveryLines(f) {
+				d.P(line)
+			}
 			if len(f.AssetIDs) > 0 {
 				d.P(fmt.Sprintf("影响资产:%s", assetNames(f.AssetIDs, in.AssetNames)))
 			}
@@ -220,24 +225,23 @@ func BuildTaskDocx(in TaskDocxInput) *Docx {
 			types = append(types, k)
 		}
 		sort.Strings(types)
-		const appendixCap = 200 // 单类型最多列 200 条,超出提示去平台查看
 		for _, ty := range types {
 			names := in.AppendixAssets[ty]
-			if len(names) == 0 {
+			total := max(in.AssetCounts[ty], len(names))
+			if total == 0 {
 				continue
 			}
-			d.H2(assetTypeCN(ty) + fmt.Sprintf("(共 %d)", len(names)))
-			shown := names
-			if len(shown) > appendixCap {
-				shown = shown[:appendixCap]
-			}
+			d.H2(assetTypeCN(ty) + fmt.Sprintf("(共 %d)", total))
+			shown := names[:min(len(names), TaskAssetAppendixLimit)]
 			rows := make([][]string, 0, len(shown))
 			for i, n := range shown {
 				rows = append(rows, []string{fmt.Sprint(i + 1), n})
 			}
-			d.Table([]string{"#", "资产"}, rows)
-			if len(names) > appendixCap {
-				d.P(fmt.Sprintf("（其余 %d 条略，可在平台「资产」页查看全部。）", len(names)-appendixCap))
+			if len(rows) > 0 {
+				d.Table([]string{"#", "资产"}, rows)
+			}
+			if remaining := total - len(shown); remaining > 0 {
+				d.P(fmt.Sprintf("（其余 %d 条略，可在平台「资产」页查看全部。）", remaining))
 			}
 		}
 	}
@@ -391,7 +395,7 @@ func writeTrafficEvidenceDocx(d *Docx, f *db.DBFinding) {
 	if len(f.TrafficBindings) == 0 {
 		return
 	}
-	stale := f.Report != "" && f.EvidenceVersion != f.ReportEvidenceVersion
+	stale := findingReportStale(f)
 	d.H4("关联流量证据")
 	d.P(fmt.Sprintf("证据版本:%d · 绑定 %d 条", f.EvidenceVersion, len(f.TrafficBindings)))
 	if stale {
@@ -509,6 +513,9 @@ func BuildFindingDocx(in FindingDocxInput) *Docx {
 	d.PageBreak()
 
 	d.P(fmt.Sprintf("漏洞类别:%s · 严重度:%s · 状态:%s", nz(f.VulnClass, "未分类"), SeverityCN(f.Severity), statusCN(f.Status)))
+	for _, line := range findingDeliveryLines(f) {
+		d.P(line)
+	}
 	if len(f.AssetIDs) > 0 {
 		d.P(fmt.Sprintf("影响资产:%s", assetNames(f.AssetIDs, in.AssetNameMap)))
 	}
@@ -539,11 +546,11 @@ func BuildFindingDocx(in FindingDocxInput) *Docx {
 		if len(in.Retests) > 1 {
 			d.P(fmt.Sprintf("历史复测共 %d 次。", len(in.Retests)))
 		}
-	} else {
-		// 未复测标注（v0.4.27）：pending 且没有任何复测记录的漏洞，报告里明确标出
-		// 「待人工复核」，避免读报告的人把模型结论当成已验证事实。
-		if strings.EqualFold(f.Status, "pending") {
-			d.P("复测记录:未复测（待人工复核）")
+	} else if strings.EqualFold(f.Status, "pending") {
+		if f.ReportReview != nil || f.ReportReviewStale {
+			d.P("复测记录:尚无登记复测，现有结论及缺口见已有证据复核。")
+		} else {
+			d.P("复测记录:尚无登记复测。尚无 AI 复核记录。")
 		}
 	}
 	return d

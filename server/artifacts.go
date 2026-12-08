@@ -203,6 +203,9 @@ func (s *Server) listTaskArtifacts(w http.ResponseWriter, r *http.Request) {
 // 0 = 改回任务级；非 0 必须是本任务下的漏洞。
 func (s *Server) patchTaskArtifact(w http.ResponseWriter, r *http.Request) {
 	taskID := r.PathValue("id")
+	if !s.allowTaskArtifactMutation(w, r, taskID) {
+		return
+	}
 	aid, err := strconv.ParseInt(r.PathValue("aid"), 10, 64)
 	if err != nil || aid <= 0 {
 		writeErr(w, 400, "bad artifact id")
@@ -242,6 +245,26 @@ func (s *Server) patchTaskArtifact(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{"artifact": updated})
+}
+
+// A finding opened through a different task only exposes inherited evidence.
+// Calls made in the owning task, including older clients without context, retain
+// their existing permissions.
+func (s *Server) allowTaskArtifactMutation(w http.ResponseWriter, r *http.Request, taskID string) bool {
+	contextID := strings.TrimSpace(r.URL.Query().Get("context_task"))
+	if contextID == "" {
+		return true
+	}
+	task := s.m.ResolveTask(contextID)
+	if task == nil {
+		writeErr(w, http.StatusNotFound, "任务上下文不存在")
+		return false
+	}
+	if task.ID != taskID {
+		writeErr(w, http.StatusForbidden, "继承的附件只读，请到来源任务修改")
+		return false
+	}
+	return true
 }
 
 // serveTaskArtifact 提供单个附件：

@@ -189,6 +189,20 @@ func TestFindingTrafficAPIAndExport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	const assetURL = "https://finding-export-asset.invalid/"
+	var assetID int64
+	if err := s.m.pg.QueryRow("INSERT INTO assets(type,url,task_ids) VALUES('endpoint',$1,$2) RETURNING id", assetURL, []int64{task.ID}).Scan(&assetID); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = s.m.Assets().DeleteByIDs([]int64{assetID}) })
+	if _, err := s.m.pg.Exec("UPDATE findings SET asset_ids=jsonb_build_array($2::bigint) WHERE id=$1", f.FindingID, assetID); err != nil {
+		t.Fatal(err)
+	}
+	assetLabel := fmt.Sprintf("%s（资产 #%d）", assetURL, assetID)
+	mdURL := fmt.Sprintf("/api/exploration/findings/export?format=md-single&scope=selected&ids=%d", f.FindingID)
+	if w := req("GET", mdURL, ""); w.Code != 200 || !strings.Contains(w.Body.String(), assetLabel) {
+		t.Fatalf("汇总 Markdown 未交付关联资产: %d %s", w.Code, w.Body)
+	}
 	other, err := s.evidenceStore().Record(t.Context(), db.RecordFindingInput{TaskID: task.ID, ExplorationID: task.ExplorationID, Summary: "other", Severity: "low"}, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -224,6 +238,9 @@ func TestFindingTrafficAPIAndExport(t *testing.T) {
 			}
 		}
 		if strings.HasSuffix(entry.Name, ".md") && bytes.Contains(raw, []byte(fmt.Sprintf("evidence/%d/%d/", f.FindingID, third))) {
+			if !bytes.Contains(raw, []byte(assetLabel)) {
+				t.Fatal("单项 Markdown 未交付关联资产")
+			}
 			linked = true
 		}
 	}

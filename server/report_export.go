@@ -5,6 +5,7 @@
 package server
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"os"
@@ -101,6 +102,36 @@ func (s *Server) reportRetests(findings []*db.DBFinding) map[int64][]*db.Finding
 	return out
 }
 
+func (s *Server) reportTaskAssets(ctx context.Context, taskID int64, withAppendix bool) (map[string]int, map[string][]string, error) {
+	if taskID <= 0 {
+		return nil, nil, fmt.Errorf("invalid report task ID: %d", taskID)
+	}
+	limit := 0
+	if withAppendix {
+		limit = report.TaskAssetAppendixLimit
+	}
+	types := []string{"root_domain", "ip", "subdomain", "app", "service", "endpoint"}
+	counts, samples, err := s.m.Assets().TaskReportAssets(ctx, taskID, types, limit)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !withAppendix {
+		return counts, nil, nil
+	}
+	appendix := make(map[string][]string, len(counts))
+	for kind := range counts {
+		assets := samples[kind]
+		names := make([]string, 0, len(assets))
+		for _, asset := range assets {
+			if name := assetDisplayName(asset); name != "" {
+				names = append(names, name)
+			}
+		}
+		appendix[kind] = names
+	}
+	return counts, appendix, nil
+}
+
 // exportTaskDocx 任务总报告(Word)。
 func (s *Server) exportTaskDocx(w http.ResponseWriter, r *http.Request) {
 	t := s.m.ResolveTask(r.URL.Query().Get("task"))
@@ -113,21 +144,11 @@ func (s *Server) exportTaskDocx(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	counts := map[string]int{}
-	appendix := map[string][]string{}
-	for _, ty := range []string{"root_domain", "ip", "subdomain", "app", "service", "endpoint"} {
-		ns, _ := s.m.Assets().QueryByType(ty, 100000, 0)
-		if len(ns) == 0 {
-			continue
-		}
-		counts[ty] = len(ns)
-		names := make([]string, 0, len(ns)) // 附录 A 资产清单（A16）
-		for _, a := range ns {
-			if n := assetDisplayName(a); n != "" {
-				names = append(names, n)
-			}
-		}
-		appendix[ty] = names
+	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
+	counts, appendix, err := s.reportTaskAssets(r.Context(), taskID, true)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "读取任务资产范围失败")
+		return
 	}
 	doc := report.BuildTaskDocx(report.TaskDocxInput{
 		Title:          fmt.Sprintf("渗透测试报告 — %s", t.Description),

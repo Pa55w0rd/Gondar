@@ -17,6 +17,7 @@ import { toast } from "sonner";
 
 import { CopyButton } from "@/components/copy-button";
 import { EvidenceView } from "@/components/evidence-view";
+import { FindingDeliveryReport } from "@/components/finding-delivery-report";
 import { FindingReportSource } from "@/components/finding-report-source";
 import { FindingRetestPanel } from "@/components/finding-retest-panel";
 import { FindingTrafficPanel } from "@/components/finding-traffic-panel";
@@ -34,6 +35,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ZoomableImageDialog } from "@/components/zoomable-image-dialog";
 import { api } from "@/lib/api";
+import { findingHasStaleReport, findingReportVersionLabel, redactFindingReportText } from "@/lib/finding-delivery";
 import { statusMeta } from "@/lib/status";
 import type { Finding, FindingStatus, Severity, TaskArtifact } from "@/lib/types";
 
@@ -185,6 +187,7 @@ function FindingDetailInner() {
         <TabsList>
           <TabsTrigger value="overview">概览</TabsTrigger>
           <TabsTrigger value="lineage">链路图</TabsTrigger>
+          <TabsTrigger value="delivery">交付报告</TabsTrigger>
         </TabsList>
       </header>
 
@@ -205,7 +208,13 @@ function FindingDetailInner() {
               </Card>
               {/* 现场截图（v0.4.9）：关键照片在详情页直接可见，不用翻 Word。
                   只展示 finding_id 归属本漏洞的图片附件。 */}
-              <FindingShots taskId={finding.task_id ? String(finding.task_id) : contextTaskId} findingId={String(id)} />
+              <FindingShots
+                taskId={finding.task_id || contextTaskId}
+                findingId={finding.id}
+                contextTask={contextTaskId || undefined}
+                readOnly={finding.inherited}
+                onChanged={load}
+              />
               <Card>
                 <CardHeader>
                   <CardTitle className="text-sm">证据 / PoC</CardTitle>
@@ -222,24 +231,24 @@ function FindingDetailInner() {
               <Card>
                 <CardHeader className="flex-row items-center justify-between">
                   <CardTitle className="text-sm">详细报告</CardTitle>
-                  {finding.report && <CopyButton text={finding.report} successMessage="已复制详细报告" />}
+                  {finding.report?.trim() && (
+                    <CopyButton text={redactFindingReportText(finding.report)} successMessage="已复制详细报告" />
+                  )}
                 </CardHeader>
                 <CardContent>
                   <p className="mb-3 text-muted-foreground text-xs">
                     当前证据版本：{finding.evidence_version ?? "未登记"}；报告依据版本：
-                    {finding.report_evidence_version == null || finding.report_evidence_version < 0
-                      ? "未绑定"
-                      : finding.report_evidence_version}
+                    {findingReportVersionLabel(finding)}
                   </p>
-                  {finding.report_stale ? (
+                  {findingHasStaleReport(finding) ? (
                     <Alert>
                       <AlertDescription>流量证据已变更，详细报告待更新。</AlertDescription>
                     </Alert>
                   ) : null}
-                  {finding.report ? (
+                  {finding.report?.trim() ? (
                     <>
                       <FindingReportSource source={finding.report_source} />
-                      <Markdown text={finding.report} />
+                      <Markdown text={finding.report} suppressImages />
                     </>
                   ) : (
                     <p className="text-muted-foreground text-sm">暂无详细报告。</p>
@@ -390,6 +399,27 @@ function FindingDetailInner() {
           </div>
         </TabsContent>
 
+        <TabsContent value="delivery" className="mt-0 space-y-4">
+          <FindingDeliveryReport finding={finding} />
+          <div className="mx-auto flex max-w-5xl flex-col gap-4">
+            <FindingShots
+              taskId={finding.task_id || contextTaskId}
+              findingId={finding.id}
+              contextTask={contextTaskId || undefined}
+              readOnly={finding.inherited}
+              onChanged={load}
+            />
+            <FindingTrafficPanel
+              key={`delivery-traffic-${id}`}
+              findingId={id}
+              contextTask={contextTaskId || undefined}
+              readOnly={finding.inherited}
+              onChanged={load}
+            />
+            <FindingRetestPanel key={`delivery-retest-${id}`} findingId={id} readOnly onCompleted={load} />
+          </div>
+        </TabsContent>
+
         {/* 链路图：从任务初始节点回溯到本漏洞节点的攻击链路 */}
         <TabsContent value="lineage" className="mt-0">
           <FindingLineageView findingId={finding.id} />
@@ -411,7 +441,19 @@ export default function FindingDetailPage() {
 // FindingShots 漏洞现场截图（v0.4.9 起；v0.4.15 交互重做）：默认折叠，
 // 缩略图走服务端缩略图（原图太大，一次加载几十张会破图），悬停放大、
 // 点击弹层看细节；下载在弹层里单独给按钮。
-function FindingShots({ taskId, findingId }: { taskId?: string; findingId: string }) {
+function FindingShots({
+  taskId,
+  findingId,
+  contextTask,
+  readOnly = false,
+  onChanged,
+}: {
+  taskId?: string;
+  findingId: string;
+  contextTask?: string;
+  readOnly?: boolean;
+  onChanged: () => void;
+}) {
   const [all, setAll] = React.useState<TaskArtifact[]>([]);
   const [expanded, setExpanded] = React.useState(false);
   const [preview, setPreview] = React.useState<TaskArtifact | null>(null);
@@ -457,28 +499,33 @@ function FindingShots({ taskId, findingId }: { taskId?: string; findingId: strin
     return a.kind;
   };
   const regeneratePreview = async (a: TaskArtifact) => {
-    if (!taskId) return;
+    if (!taskId || readOnly) return;
     try {
-      await api.regenerateArtifactPreview(taskId, a.id);
+      await api.regenerateArtifactPreview(taskId, a.id, contextTask);
       window.setTimeout(load, 1500);
     } catch (e) {
       toast.error((e as Error).message);
     }
   };
   const applyPick = async () => {
-    if (!taskId || pickSelected.length === 0) return;
+    if (!taskId || readOnly || pickSelected.length === 0) return;
     setPicking(true);
+    let saved = 0;
     try {
       for (const id of pickSelected) {
-        await api.updateTaskArtifact(taskId, id, Number(findingId));
+        await api.updateTaskArtifact(taskId, id, Number(findingId), contextTask);
+        saved++;
       }
       toast.success(`已把 ${pickSelected.length} 项证据归属到本漏洞`);
       setPickSelected([]);
       setPickerOpen(false);
-      load();
     } catch (e) {
-      toast.error((e as Error).message);
+      toast.error(saved > 0 ? `已保存 ${saved} 项，其余保存中断：${(e as Error).message}` : (e as Error).message);
     } finally {
+      // A request can commit even if its response is lost. Always re-read both
+      // attachments and the finding's versioned evidence review.
+      load();
+      onChanged();
       setPicking(false);
     }
   };
@@ -487,7 +534,7 @@ function FindingShots({ taskId, findingId }: { taskId?: string; findingId: strin
     const t = window.setInterval(load, 4000);
     return () => window.clearInterval(t);
   }, [expanded, own, load]);
-  const pickerDialog = (
+  const pickerDialog = !readOnly && (
     <Dialog open={pickerOpen} onOpenChange={setPickerOpen}>
       <DialogContent className="max-w-5xl">
         <DialogHeader>
@@ -574,19 +621,21 @@ function FindingShots({ taskId, findingId }: { taskId?: string; findingId: strin
               {otherOwn.length > 0
                 ? `本漏洞有 ${otherOwn.length} 个数据/日志附件，但没有可预览的图片或文档。`
                 : "本漏洞暂无专属截图或文档。"}
-              任务级证据（目标首页、批次照片等）请到任务总览的「证据附件」查看，也可以直接从任务证据里挑选后归属到本漏洞。
+              任务级证据请到任务总览的「证据附件」查看。
             </span>
             <div className="flex items-center gap-2">
-              <Button
-                size="sm"
-                variant="default"
-                onClick={() => {
-                  setPickSelected([]);
-                  setPickerOpen(true);
-                }}
-              >
-                从任务证据中挑选
-              </Button>
+              {!readOnly && (
+                <Button
+                  size="sm"
+                  variant="default"
+                  onClick={() => {
+                    setPickSelected([]);
+                    setPickerOpen(true);
+                  }}
+                >
+                  从任务证据中挑选
+                </Button>
+              )}
               <Button size="sm" variant="outline" asChild>
                 <Link href={`/function/tasks/detail?id=${taskId}&tab=overview`}>
                   查看任务总览 <ArrowUpRightIcon className="size-3.5" />
@@ -609,18 +658,25 @@ function FindingShots({ taskId, findingId }: { taskId?: string; findingId: strin
               {" "}
               · 仅显示归属本漏洞的图片与文档（图片 {images.length} / 文档 {docs.length}）
             </span>
+            {!readOnly && (
+              <Button
+                size="sm"
+                variant="ghost"
+                className="ml-auto"
+                onClick={() => {
+                  setPickSelected([]);
+                  setPickerOpen(true);
+                }}
+              >
+                添加证据
+              </Button>
+            )}
             <Button
               size="sm"
-              variant="ghost"
-              className="ml-auto"
-              onClick={() => {
-                setPickSelected([]);
-                setPickerOpen(true);
-              }}
+              variant="outline"
+              className={readOnly ? "ml-auto" : undefined}
+              onClick={() => setExpanded((v) => !v)}
             >
-              添加证据
-            </Button>
-            <Button size="sm" variant="outline" onClick={() => setExpanded((v) => !v)}>
               {expanded ? "收起" : "展开查看"}
             </Button>
           </CardTitle>
@@ -668,13 +724,14 @@ function FindingShots({ taskId, findingId }: { taskId?: string; findingId: strin
                       ? "预览生成中…"
                       : a.preview_state === "failed"
                         ? "预览失败"
-                        : a.preview_state === "skipped"
+                        : a.preview_state === "skipped" || readOnly
                           ? "未生成预览"
                           : "点击生成预览";
                   return (
                     <button
                       key={a.id}
                       type="button"
+                      disabled={!ready && readOnly}
                       onClick={() => (ready ? setDocPreview({ artifact: a, page: 1 }) : void regeneratePreview(a))}
                       className="group relative flex aspect-[4/3] w-full flex-col overflow-hidden rounded-md border bg-muted/40 text-left"
                       title={a.preview_error || a.note || a.name}

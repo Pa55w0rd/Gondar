@@ -10,6 +10,7 @@ import { Markdown } from "@/components/markdown";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { api } from "@/lib/api";
+import { redactFindingReportText } from "@/lib/finding-delivery";
 import { copyText } from "@/lib/utils";
 
 export function ReportTab({ taskId }: { taskId: string }) {
@@ -39,7 +40,7 @@ export function ReportTab({ taskId }: { taskId: string }) {
 
   async function copy() {
     if (!report) return;
-    const ok = await copyText(report);
+    const ok = await copyText(redactFindingReportText(report));
     if (ok) {
       setCopied(true);
       toast.success("已复制 Markdown");
@@ -60,7 +61,7 @@ export function ReportTab({ taskId }: { taskId: string }) {
   } else if (report) {
     content = (
       <div className="max-h-[60vh] overflow-auto rounded-md border bg-muted/20 p-4">
-        <Markdown text={report} />
+        <Markdown text={report} suppressImages />
       </div>
     );
   } else {

@@ -84,8 +84,8 @@ export function FindingRetestPanel({
     <Card>
       <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-3">
         <div className="flex flex-col gap-1.5">
-          <CardTitle>漏洞复测</CardTitle>
-          <CardDescription>在独立会话中验证当前状态，保留每次复测的结论与证据。</CardDescription>
+          <CardTitle>{readOnly ? "历史复测记录" : "漏洞复测"}</CardTitle>
+          <CardDescription>{readOnly ? "历史复测与已有证据复核分别记录。" : "在独立会话中验证当前状态，保留每次复测的结论与证据。"}</CardDescription>
         </div>
         {running?.conversation_id != null ? (
           <Button asChild variant="outline" size="sm">
@@ -118,7 +118,7 @@ export function FindingRetestPanel({
           <Empty>
             <EmptyHeader>
               <EmptyTitle>暂无复测记录</EmptyTitle>
-              <EmptyDescription>修复部署完成后，可发起复测并比较新旧证据。</EmptyDescription>
+            {!readOnly && <EmptyDescription>修复部署完成后，可发起复测并比较新旧证据。</EmptyDescription>}
             </EmptyHeader>
           </Empty>
         ) : null}
@@ -159,7 +159,7 @@ export function FindingRetestPanel({
                   <details className="min-w-0">
                     <summary className="cursor-pointer text-sm">复测证据</summary>
                     <div className="mt-3 overflow-x-auto">
-                      <Markdown text={item.evidence} />
+                      <Markdown text={item.evidence} suppressImages />
                     </div>
                   </details>
                 ) : null}

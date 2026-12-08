@@ -2358,10 +2358,10 @@ func (s *Server) findingsExport(w http.ResponseWriter, r *http.Request) {
 	switch format {
 	case "md-single":
 		setDownload("text/markdown; charset=utf-8", "findings-"+stamp+".md")
-		_, _ = w.Write([]byte(report.FindingsMarkdown(fs, now)))
+		_, _ = w.Write([]byte(report.FindingsMarkdown(fs, now, s.reportAssetNames(fs))))
 	case "md-zip":
 		path := filepath.Join(stage, "findings.zip")
-		if err := buildFindingsEvidenceZip(path, fs, stage, now); err != nil {
+		if err := buildFindingsEvidenceZip(path, fs, stage, now, s.reportAssetNames(fs)); err != nil {
 			writeErr(w, 500, err.Error())
 			return
 		}
@@ -4287,18 +4287,16 @@ func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "读取报告和复核记录失败")
 		return
 	}
-	counts := map[string]int{}
-	for _, ty := range []string{"root_domain", "ip", "subdomain", "app", "service", "endpoint"} {
-		ns, _ := s.m.Assets().QueryByType(ty, 100000, 0)
-		if len(ns) > 0 {
-			counts[ty] = len(ns)
-		}
+	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
+	counts, _, err := s.reportTaskAssets(r.Context(), taskID, false)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "读取任务资产范围失败")
+		return
 	}
 	md := report.Markdown(report.Input{
 		Title: t.Description, Goal: t.Goal, GeneratedAt: time.Now(),
-		AssetCounts: counts, Findings: findings, Deliveries: deliveries,
+		AssetCounts: counts, Findings: findings, Deliveries: deliveries, AssetNames: s.reportAssetNames(deliveries),
 	})
-	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
 	md = reportWithTaskQuality(r.Context(), taskID, md, s.m.pg.TaskQuality)
 	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
 	w.WriteHeader(200)

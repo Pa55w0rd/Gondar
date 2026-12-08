@@ -191,6 +191,9 @@ func (s *Server) serveArtifactPreview(w http.ResponseWriter, r *http.Request) {
 // regenerateArtifactPreview 手动重试（或首次生成）文档预览。
 func (s *Server) regenerateArtifactPreview(w http.ResponseWriter, r *http.Request) {
 	taskID := r.PathValue("id")
+	if !s.allowTaskArtifactMutation(w, r, taskID) {
+		return
+	}
 	aid, err := strconv.ParseInt(r.PathValue("aid"), 10, 64)
 	if err != nil || aid <= 0 {
 		writeErr(w, 400, "bad artifact id")

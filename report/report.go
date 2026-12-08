@@ -18,6 +18,7 @@ type Input struct {
 	Goal        string
 	GeneratedAt time.Time
 	AssetCounts map[string]int
+	AssetNames  map[int64]string
 	Findings    []*db.Node
 	Deliveries  []*db.DBFinding
 }
@@ -91,11 +92,9 @@ func Markdown(in Input) string {
 	if len(in.Deliveries) > 0 {
 		b.WriteString("## 报告交付与证据复核\n\n")
 		for _, f := range in.Deliveries {
-			status := "详细报告待生成"
-			if strings.TrimSpace(f.Report) != "" {
-				status = "详细报告已交付"
-			}
-			fmt.Fprintf(&b, "### 发现 #%d · %s\n\n", f.ID, status)
+			fmt.Fprintf(&b, "### 发现 #%d\n\n", f.ID)
+			writeFindingDeliveryMetadata(&b, f, in.AssetNames)
+			b.WriteString("\n")
 			if f.NodeID == nil && f.Summary != "" {
 				b.WriteString(evidenceMarkdownBlock(f.Summary))
 			}

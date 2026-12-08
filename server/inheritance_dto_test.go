@@ -61,6 +61,26 @@ func TestInheritedIntentResultOnlyAllowsHistory(t *testing.T) {
 	}
 }
 
+func TestFindingDTOOnlyMarksBoundReportsStale(t *testing.T) {
+	for _, tc := range []struct {
+		name, body    string
+		reportVersion int64
+		stale         bool
+	}{
+		{name: "空报告", body: " \n ", reportVersion: 0},
+		{name: "旧版未绑定", body: "旧报告", reportVersion: -1},
+		{name: "有效零版本", body: "旧证据报告", reportVersion: 0, stale: true},
+		{name: "当前报告", body: "当前证据报告", reportVersion: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &db.DBFinding{Report: tc.body, ReportEvidenceVersion: tc.reportVersion, EvidenceVersion: 2}
+			if got := findingFromDB(f, nil); got.ReportStale != tc.stale || got.ReportEvidenceVersion != tc.reportVersion {
+				t.Fatalf("报告版本或过期状态不匹配: %+v", got)
+			}
+		})
+	}
+}
+
 func TestInheritedGraphSnapshotFiltersLiveIntentsAndEdges(t *testing.T) {
 	nodes := []*db.Node{
 		{ID: 1, Kind: db.KindFact, State: "confirmed"},

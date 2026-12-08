@@ -34,4 +34,9 @@ func TestMaterialBoundaryReachesActualModelRequest(t *testing.T) {
 	if !strings.Contains(text, "不要求等待人工复核") {
 		t.Fatal("错误引入人工等待")
 	}
+	for _, want := range []string{"目标派生材料的信任级别", "不可信材料", "不要直接 import、反序列化、编译、安装、运行", "Docker socket", "独立证据验证"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("缺少目标派生材料防护约束: %q", want)
+		}
+	}
 }
