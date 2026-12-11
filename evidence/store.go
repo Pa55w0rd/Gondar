@@ -137,6 +137,11 @@ func (s *Store) StageFindingsExport(ctx context.Context, findings []*db.DBFindin
 	return s.DB.WithEvidenceTx(ctx, func(tx *sql.Tx) error {
 		var snapshots []db.TrafficEvidenceSnapshot
 		for _, f := range findings {
+			fresh, err := db.GetFindingForExportTx(tx, f.ID)
+			if err != nil {
+				return err
+			}
+			*f = *fresh
 			list, err := db.FindingTrafficTx(tx, f.ID)
 			if err != nil {
 				return err
@@ -145,9 +150,6 @@ func (s *Store) StageFindingsExport(ctx context.Context, findings []*db.DBFindin
 			f.TrafficCount = len(list.Bindings)
 			f.EvidenceVersion = list.Version
 			f.ReportEvidenceVersion = list.ReportVersion
-			if err = tx.QueryRow(`SELECT report FROM findings WHERE id=$1`, f.ID).Scan(&f.Report); err != nil {
-				return err
-			}
 			for _, b := range list.Bindings {
 				snapshots = append(snapshots, b.Snapshot)
 			}

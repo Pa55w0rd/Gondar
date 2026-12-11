@@ -7,17 +7,20 @@ import { Spinner } from "@/components/ui/spinner";
 import { toast } from "sonner";
 
 import { Markdown } from "@/components/markdown";
+import { ReportLocaleSelect } from "@/components/report-locale-select";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { api } from "@/lib/api";
 import { redactFindingReportText } from "@/lib/finding-delivery";
 import { copyText } from "@/lib/utils";
+import type { ReportLocale } from "@/lib/types";
 
 export function ReportTab({ taskId }: { taskId: string }) {
   const [report, setReport] = React.useState<string>("");
   const [loading, setLoading] = React.useState(true);
   const [copied, setCopied] = React.useState(false);
   const [exporting, setExporting] = React.useState(false);
+  const [locale, setLocale] = React.useState<ReportLocale>("zh-CN");
 
   React.useEffect(() => {
     let active = true;
@@ -80,6 +83,7 @@ export function ReportTab({ taskId }: { taskId: string }) {
           <FileTextIcon className="size-4" /> 渗透测试报告（Markdown）
         </CardTitle>
         <div className="flex gap-2">
+          <ReportLocaleSelect value={locale} onChange={setLocale} disabled={exporting} />
           {report && (
             <Button size="sm" variant="outline" onClick={copy}>
               {copied ? <CheckIcon /> : <CopyIcon />} 复制
@@ -93,7 +97,7 @@ export function ReportTab({ taskId }: { taskId: string }) {
               onClick={async () => {
                 setExporting(true);
                 try {
-                  await api.downloadTaskDocx(taskId);
+                  await api.downloadTaskDocx(taskId, locale);
                   toast.success("Word 已开始下载（含证据附件，文件较大请稍候）");
                 } catch (e) {
                   toast.error(`导出失败：${(e as Error).message}`);

@@ -22,6 +22,7 @@ type DBFinding struct {
 	ReportReview          *FindingReportReview
 	ReportReviewStale     bool
 	TrafficBindings       []FindingTrafficBinding // populated only for export
+	DeliveryDetails       *FindingDeliveryDetails // populated only for detail/export
 
 	ID              int64
 	TaskID          *int64
@@ -670,16 +671,27 @@ func (d *DB) GetFinding(id int64) (*DBFinding, error) {
 	return f, nil
 }
 
-const findingReportDeliveryCols = `, COALESCE(f.report, ''), (` + reportReviewCurrentSQL + `), f.report_review IS NOT NULL`
+const findingReportDeliveryCols = `, COALESCE(f.report, ''), (` + reportReviewCurrentSQL + `), f.report_review IS NOT NULL, f.delivery_details`
+
+// GetFindingForExportTx reads one coherent narrative/review/delivery snapshot.
+// Callers coordinate evidence writers with WithEvidenceTx before freezing files.
+func GetFindingForExportTx(tx *sql.Tx, id int64) (*DBFinding, error) {
+	f, err := scanFindingReportDelivery(tx.QueryRow(`SELECT `+findingSelectCols+findingReportDeliveryCols+` FROM findings f LEFT JOIN tasks t ON f.task_id=t.id WHERE f.id=$1`, id))
+	if err == sql.ErrNoRows {
+		return nil, ErrFindingNotFound
+	}
+	return f, err
+}
 
 func scanFindingReportDelivery(row interface{ Scan(...any) error }) (*DBFinding, error) {
 	f := &DBFinding{}
 	var aidsJSON string
 	var review []byte
 	var hasReview bool
+	var delivery []byte
 	err := row.Scan(&f.ID, &f.TaskID, &f.NodeID, &f.VulnClass, &f.Name, &f.Severity,
 		&f.Summary, &f.Evidence, &f.Worker, &aidsJSON, &f.Status, &f.CreatedAt,
-		&f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.TrafficCount, &f.Report, &review, &hasReview)
+		&f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.TrafficCount, &f.Report, &review, &hasReview, &delivery)
 	if err != nil {
 		return nil, err
 	}
@@ -690,6 +702,10 @@ func scanFindingReportDelivery(row interface{ Scan(...any) error }) (*DBFinding,
 		}
 	}
 	f.ReportReviewStale = hasReview && f.ReportReview == nil
+	f.DeliveryDetails, err = ParseFindingDeliveryDetails(delivery)
+	if err != nil {
+		return nil, err
+	}
 	return f, nil
 }
 

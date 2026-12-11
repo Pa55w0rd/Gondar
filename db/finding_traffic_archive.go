@@ -75,6 +75,16 @@ func normalizeArchivedFindingVersions(raw json.RawMessage) (json.RawMessage, err
 		return nil, err
 	}
 	for _, row := range rows {
+		if row["delivery_details"] == nil {
+			row["delivery_details"] = map[string]any{}
+		}
+		delivery, err := json.Marshal(row["delivery_details"])
+		if err != nil {
+			return nil, err
+		}
+		if _, err := ParseFindingDeliveryDetails(delivery); err != nil {
+			return nil, err
+		}
 		normalizeArchivedFindingReportRecovery(row)
 		normalizeArchivedFindingReportSource(row)
 		for _, key := range []string{"evidence_version", "report_evidence_version", "artifact_evidence_version"} {

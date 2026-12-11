@@ -17,12 +17,14 @@ import (
 
 // TaskDocxInput 是总报告的输入。
 type TaskDocxInput struct {
-	TaskID      int64
-	Title       string
-	Goal        string
-	GeneratedAt time.Time
-	AssetCounts map[string]int
-	Findings    []*db.DBFinding
+	DeliveryImage func(findingID, artifactID int64) ([]byte, string, bool)
+	Locale        Locale
+	TaskID        int64
+	Title         string
+	Goal          string
+	GeneratedAt   time.Time
+	AssetCounts   map[string]int
+	Findings      []*db.DBFinding
 	// AssetNames 资产 id → 可读名（域名/IP/URL）。nil/缺项回退 "id:N"（A8）。
 	AssetNames map[int64]string
 	// Retests finding id → 复测记录（最新在前）。报告带「复测记录」小节（A9）。
@@ -66,9 +68,13 @@ func sevRankKey(f *db.DBFinding) int {
 // 四、修复优先级路线图 → 附录 A 资产清单。
 // 同类漏洞×多主机的重复上报在类别层折叠呈现。
 func BuildTaskDocx(in TaskDocxInput) *Docx {
+	if in.Locale == LocaleZhTW || in.Locale == LocaleEnUS {
+		return buildLocalizedTaskDocx(in)
+	}
 	d := NewDocx()
 	embedGongwenFonts(d) // 公文字体随文档嵌入（GB/T 9704 全链路）
 	d.SetArtifactImageResolver(in.ArtifactImage)
+	d.deliveryImage = in.DeliveryImage
 	if in.PageHeader != "" {
 		d.SetHeaderText(in.PageHeader)
 	}
@@ -205,6 +211,7 @@ func BuildTaskDocx(in TaskDocxInput) *Docx {
 				d.Code(ev)
 			}
 			writeFindingReviewDocx(d, f)
+			writeDeliveryDetailsDocx(d, f, LocaleZhCN)
 			writeTrafficEvidenceDocx(d, f)
 			writeRetestDocx(d, f, in.Retests)
 			d.P("")
@@ -465,7 +472,9 @@ func groupByClass(fs []*db.DBFinding) []classGroup {
 
 // FindingDocxInput 是单漏洞报告的输入（v0.4.0：与总报告同级的封面/页眉）。
 type FindingDocxInput struct {
-	Finding *db.DBFinding
+	DeliveryImage func(findingID, artifactID int64) ([]byte, string, bool)
+	Locale        Locale
+	Finding       *db.DBFinding
 	// ArtifactImage 证据附件图片解析器（v0.5.0，见 TaskDocxInput.ArtifactImage）。
 	ArtifactImage  func(id int64) (data []byte, caption string, ok bool)
 	GeneratedAt    time.Time
@@ -479,11 +488,15 @@ type FindingDocxInput struct {
 // v0.4.0：补真封面页（居中标题/委托方/密级/日期）+ 页眉（漏洞名）——与总报告
 // 同一交付标准；正文里的请求/响应/复测章节沿用 v0.3.93 的渲染。
 func BuildFindingDocx(in FindingDocxInput) *Docx {
+	if in.Locale == LocaleZhTW || in.Locale == LocaleEnUS {
+		return buildLocalizedFindingDocx(in)
+	}
 	f := in.Finding
 	generatedAt := in.GeneratedAt
 	d := NewDocx()
 	embedGongwenFonts(d) // 公文字体随文档嵌入（GB/T 9704 全链路）
 	d.SetArtifactImageResolver(in.ArtifactImage)
+	d.deliveryImage = in.DeliveryImage
 	d.SetHeaderText("渗透测试报告 — " + findingTitle(f))
 
 	// 封面页（与总报告同版式）
@@ -534,6 +547,7 @@ func BuildFindingDocx(in FindingDocxInput) *Docx {
 	}
 	// 四、流量证据 / 五、复测记录 —— 与总报告同源（A9/A10）
 	writeFindingReviewDocx(d, f)
+	writeDeliveryDetailsDocx(d, f, LocaleZhCN)
 	writeTrafficEvidenceDocx(d, f)
 	if len(in.Retests) > 0 {
 		d.Hei1("复测记录")

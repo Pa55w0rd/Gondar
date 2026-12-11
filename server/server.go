@@ -835,6 +835,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/exploration/findings/stats", s.findingStats)
 	mux.HandleFunc("GET /api/exploration/findings/export", s.findingsExport)
 	s.registerFindingTraffic(mux)
+	s.registerFindingDelivery(mux)
 	mux.HandleFunc("GET /api/exploration/findings/{id}", s.getFinding)
 	mux.HandleFunc("GET /api/exploration/findings/{id}/lineage", s.findingLineage)
 	mux.HandleFunc("POST /api/exploration/findings/{id}/deepen", s.deepenFinding)
@@ -4285,6 +4286,10 @@ func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
 	deliveries, err := s.m.pg.ListFindingsForExport(db.FindingFilter{TaskID: t.ID, ExcludeStatuses: exportExcludeStatuses}, nil)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "读取报告和复核记录失败")
+		return
+	}
+	if err = s.evidenceStore().StageFindingsExport(r.Context(), deliveries, "", false); err != nil {
+		evidenceError(w, err)
 		return
 	}
 	taskID, _ := strconv.ParseInt(t.ID, 10, 64)

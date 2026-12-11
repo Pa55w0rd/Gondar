@@ -64,6 +64,7 @@ func TestFindingTrafficLegacyArchiveDefaults(t *testing.T) {
 			for _, row := range rows {
 				delete(row, "evidence_version")
 				delete(row, "report_evidence_version")
+				delete(row, "delivery_details")
 			}
 			snapshot.Tables["findings"], _ = json.Marshal(rows)
 			if _, err = d.QueueTaskArchiveRestore(archive.ID); err != nil {
@@ -81,6 +82,10 @@ func TestFindingTrafficLegacyArchiveDefaults(t *testing.T) {
 			}
 			if got.Version != 0 || got.ReportVersion != 0 || len(got.Bindings) != 0 {
 				t.Fatal(got)
+			}
+			finding, err := d.GetFinding(f.FindingID)
+			if err != nil || finding.DeliveryDetails != nil {
+				t.Fatalf("legacy archive invented delivery: %+v %v", finding, err)
 			}
 		})
 	}

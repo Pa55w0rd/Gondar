@@ -85,7 +85,7 @@ func Markdown(in Input) string {
 			fmt.Fprintf(&b, "### %d. [%s] %s\n\n", i+1, strings.ToUpper(nz(f.Severity, "info")), nz(f.Name, nz(f.VulnClass, "未分类")))
 			fmt.Fprintf(&b, "%s\n\n", nz(f.Summary, ""))
 			if f.PoC != "" {
-				fmt.Fprintf(&b, "**PoC / 证据：**\n\n```\n%s\n```\n\n", f.PoC)
+				fmt.Fprintf(&b, "**PoC / 证据：**\n\n%s", evidenceMarkdownBlock(f.PoC))
 			}
 		}
 	}
@@ -98,7 +98,11 @@ func Markdown(in Input) string {
 			if f.NodeID == nil && f.Summary != "" {
 				b.WriteString(evidenceMarkdownBlock(f.Summary))
 			}
+			if f.Report != "" {
+				b.WriteString("\n**已有详细报告**\n\n" + f.Report + "\n\n")
+			}
 			writeFindingReviewMarkdown(&b, f)
+			writeDeliveryDetailsMarkdown(&b, f)
 		}
 	}
 

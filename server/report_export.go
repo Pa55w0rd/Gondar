@@ -134,6 +134,11 @@ func (s *Server) reportTaskAssets(ctx context.Context, taskID int64, withAppendi
 
 // exportTaskDocx 任务总报告(Word)。
 func (s *Server) exportTaskDocx(w http.ResponseWriter, r *http.Request) {
+	locale, err := report.ParseLocale(r.URL.Query().Get("locale"))
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
 	t := s.m.ResolveTask(r.URL.Query().Get("task"))
 	if t == nil {
 		writeErr(w, 404, "no active task")
@@ -144,6 +149,10 @@ func (s *Server) exportTaskDocx(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
+	if err = s.evidenceStore().StageFindingsExport(r.Context(), findings, "", false); err != nil {
+		evidenceError(w, err)
+		return
+	}
 	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
 	counts, appendix, err := s.reportTaskAssets(r.Context(), taskID, true)
 	if err != nil {
@@ -151,7 +160,9 @@ func (s *Server) exportTaskDocx(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	doc := report.BuildTaskDocx(report.TaskDocxInput{
-		Title:          fmt.Sprintf("渗透测试报告 — %s", t.Description),
+		Locale:         locale,
+		TaskID:         taskID,
+		Title:          localizedReportTitle(locale, t.Description),
 		Goal:           t.Goal,
 		GeneratedAt:    time.Now(),
 		AssetCounts:    counts,
@@ -161,8 +172,11 @@ func (s *Server) exportTaskDocx(w http.ResponseWriter, r *http.Request) {
 		Customer:       s.taskCustomerNames(t),
 		TestWindow:     taskTestWindow(t),
 		AppendixAssets: appendix,
-		PageHeader:     fmt.Sprintf("渗透测试报告 — %s", t.Description),
+		PageHeader:     localizedReportTitle(locale, t.Description),
 		ArtifactImage:  s.artifactImageResolver(t.ID, 0),
+		DeliveryImage: func(findingID, artifactID int64) ([]byte, string, bool) {
+			return s.deliveryImage(t.ID, findingID, artifactID)
+		},
 	})
 	name := fmt.Sprintf("gondar-report-task%s-%s.docx", t.ID, time.Now().Format("20060102"))
 	w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
@@ -274,9 +288,13 @@ func taskTestWindow(t *Task) string {
 
 // exportFindingDocx 单漏洞报告(Word)。
 func (s *Server) exportFindingDocx(w http.ResponseWriter, r *http.Request) {
-	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	if err != nil || id <= 0 {
-		writeErr(w, 400, "bad finding id")
+	locale, err := report.ParseLocale(r.URL.Query().Get("locale"))
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	id, ok := s.findingTrafficAccess(w, r, false)
+	if !ok {
 		return
 	}
 	f, err := s.m.pg.GetFinding(id)
@@ -288,7 +306,11 @@ func (s *Server) exportFindingDocx(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "finding not found")
 		return
 	}
-	doc, err := s.findingWordDocument(f, time.Now())
+	if err = s.evidenceStore().StageFindingsExport(r.Context(), []*db.DBFinding{f}, "", false); err != nil {
+		evidenceError(w, err)
+		return
+	}
+	doc, err := s.findingWordDocument(f, time.Now(), locale)
 	if err != nil {
 		writeErr(w, 500, "生成报告失败")
 		return
@@ -300,7 +322,11 @@ func (s *Server) exportFindingDocx(w http.ResponseWriter, r *http.Request) {
 	_ = doc.Encode(w)
 }
 
-func (s *Server) findingWordDocument(f *db.DBFinding, generatedAt time.Time) (*report.Docx, error) {
+func (s *Server) findingWordDocument(f *db.DBFinding, generatedAt time.Time, locales ...report.Locale) (*report.Docx, error) {
+	locale := report.LocaleZhCN
+	if len(locales) > 0 {
+		locale = locales[0]
+	}
 	names := s.reportAssetNames([]*db.DBFinding{f})
 	retests, err := s.m.pg.ListFindingRetests(f.ID)
 	if err != nil {
@@ -315,12 +341,19 @@ func (s *Server) findingWordDocument(f *db.DBFinding, generatedAt time.Time) (*r
 		}
 	}
 	doc := report.BuildFindingDocx(report.FindingDocxInput{
+		Locale:         locale,
 		Finding:        f,
 		GeneratedAt:    generatedAt,
 		AssetNameMap:   names,
 		Retests:        retests,
 		Customer:       customer,
 		Classification: classification,
+		DeliveryImage: func(findingID, artifactID int64) ([]byte, string, bool) {
+			if f.TaskID == nil {
+				return nil, "", false
+			}
+			return s.deliveryImage(strconv.FormatInt(*f.TaskID, 10), findingID, artifactID)
+		},
 		ArtifactImage: func() func(int64) ([]byte, string, bool) {
 			if f.TaskID == nil || *f.TaskID <= 0 {
 				return nil
@@ -331,4 +364,14 @@ func (s *Server) findingWordDocument(f *db.DBFinding, generatedAt time.Time) (*r
 		}(),
 	})
 	return doc, nil
+}
+
+func localizedReportTitle(locale report.Locale, description string) string {
+	prefix := "渗透测试报告"
+	if locale == report.LocaleZhTW {
+		prefix = "滲透測試報告"
+	} else if locale == report.LocaleEnUS {
+		prefix = "Assessment report"
+	}
+	return prefix + " — " + description
 }

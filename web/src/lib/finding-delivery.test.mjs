@@ -22,6 +22,15 @@ function finding(overrides = {}) {
   };
 }
 
+test("structured delivery copy retains complete conditions and masks only the copied excerpts", () => {
+  const material = { schema_version:1, entry_point:"既有入口", prerequisites:["原身份与环境", "完整输入与判断条件"], provenance:"人工核对；未新增测试", steps:[{title:"原步骤", description:"原过程", expected:"完整预期条件", observation:"已有实际观察", proves:"已存支持范围", request:"Authorization: Bearer fixture-private-step\r\n\r\n````", response:"原响应", binding_ids:["42"],artifact_ids:["7"]}] };
+  const copied = findingDeliveryMarkdown(finding({ delivery_details:material }));
+  for (const text of ["完整输入与判断条件", "完整预期条件", "已有实际观察", "已存支持范围", "证据引用编号 42", "截图附件编号 7"]) assert.ok(copied.includes(text));
+  assert.doesNotMatch(copied,/fixture-private-step/);
+  assert.ok(material.steps[0].request.includes("fixture-private-step"));
+  assert.ok(copied.includes("`````\nAuthorization:"));
+});
+
 test("empty and legacy findings expose concrete gaps instead of inventing conclusions", () => {
   const f = finding();
   const gaps = findingDeliveryGaps(f);

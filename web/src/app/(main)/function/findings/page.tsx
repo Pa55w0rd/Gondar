@@ -18,6 +18,7 @@ import {
 import { toast } from "sonner";
 
 import { FindingRetestDialog } from "@/components/finding-retest-dialog";
+import { ReportLocaleSelect } from "@/components/report-locale-select";
 import { StatusBadge } from "@/components/status-badge";
 import { TablePagination } from "@/components/table-pagination";
 import { Button } from "@/components/ui/button";
@@ -255,6 +256,7 @@ export default function FindingsPage() {
     "md-single",
   );
   const [exporting, setExporting] = React.useState(false);
+  const [reportLocale, setReportLocale] = React.useState<import("@/lib/types").ReportLocale>("zh-CN");
 
   const toggleSelected = React.useCallback((id: string, checked: boolean) => {
     setSelectedIds((prev) => {
@@ -287,6 +289,7 @@ export default function FindingsPage() {
     try {
       await api.exportFindings({
         format: exportFormat,
+        locale: reportLocale,
         scope: exportScope,
         filters: { severity, status, vulnclass, task, query, sort },
         ids: [...selectedIds],
@@ -1260,6 +1263,7 @@ export default function FindingsPage() {
                 </label>
               </RadioGroup>
             </div>
+            {exportFormat === "docx-zip" && <div className="space-y-2"><ReportLocaleSelect value={reportLocale} onChange={setReportLocale} disabled={exporting} /><p className="text-muted-foreground text-xs">切换版式语言；正文及原始报文沿用原文，未作全文翻译。</p></div>}
           </div>
 
           <DialogFooter>

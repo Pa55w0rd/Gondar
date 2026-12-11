@@ -23,6 +23,8 @@ const (
 
 var ErrVerificationRevisionConflict = errors.New("验证记录版本已变化，请读取最新修订后再提交")
 
+var ErrVerificationObservationRequired = errors.New("已执行或受阻状态必须写明顶层observation实际观察")
+
 // VerificationTarget identifies one case, never an entire vulnerability class.
 // Keep wire representations and object/identity labels distinct; URL decoding or
 // wildcard expansion here would incorrectly merge different test conditions.
@@ -192,7 +194,7 @@ func normalizeVerificationUpdate(in VerificationUpdate) (VerificationUpdate, str
 		return in, "", "", fmt.Errorf("意图与修订号不能为负数")
 	}
 	if in.State != VerificationNotTested && in.Observation == "" {
-		return in, "", "", fmt.Errorf("已执行或受阻状态必须写明实际观察")
+		return in, "", "", ErrVerificationObservationRequired
 	}
 	if len(in.Evidence) > 16 || len(in.MissingPrerequisites) > 16 {
 		return in, "", "", fmt.Errorf("每次最多16项证据或前置条件")

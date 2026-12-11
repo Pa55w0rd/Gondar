@@ -26,6 +26,7 @@ Gondar 从 ARTEX 开源代码二次开发而来，原始公开代码主要作者
 | [RuoJi6/ARTEX b9b137dc](https://github.com/RuoJi6/ARTEX/commit/b9b137dc914139194a6f0debfb2d1552c79bf525) | 原始报文复制 | AGPL-3.0，按现有DOM与报文格式适配 |
 | [Pojun](https://github.com/chu0119/Pojun) | 按模块吸收适用改动 | AGPL-3.0，适配部分模块 |
 | [ARTEX-main 5ce2fc9d](https://github.com/sharenjun/ARTEX-main/commit/5ce2fc9d670180711a577ad07baca755a5922691) | 工具调用与结果配对 | AGPL-3.0，保留本地游标及NULL兼容 |
+| [AntiFox deef065c](https://github.com/AntiFox-AI/antifox/commit/deef065c4bff34c564e560ab3a7553316e91a5ab) | 已保存材料的结构化交付步骤与只读报告呈现 | AGPL-3.0，适配现有证据版本及明确引用，不采用时间窗推定归属 |
 
 上表用于保留主要来源归属，不能替代具体文件自身的许可证。没有整仓复制的执行器、商业闭源功能或宣传能力，不因列出项目名称而视为本项目已经获得授权或具备该能力。
 

@@ -42,9 +42,13 @@ import type {
   DeleteTaskResult,
   Edge,
   EvidenceBodyPreview,
+  EvidenceBodySearch,
   ExplorationNodePage,
   ExplorationNodeQuery,
   Finding,
+  FindingDelivery,
+  FindingDeliveryDetails,
+  ReportLocale,
   FindingAssetTree,
   FindingDeepenResponse,
   FindingGroupsPage,
@@ -666,8 +670,10 @@ export const api = {
     scope: "filtered" | "all" | "selected";
     filters?: Omit<FindingQuery, "page" | "pageSize">;
     ids?: string[];
+    locale?: ReportLocale;
   }) => {
     const p = new URLSearchParams({ format: opts.format, scope: opts.scope });
+    if (opts.format === "docx-zip" && opts.locale) p.set("locale", opts.locale);
     if (opts.scope === "selected") {
       p.set("ids", (opts.ids ?? []).join(","));
     } else if (opts.scope === "filtered" && opts.filters) {
@@ -699,6 +705,14 @@ export const api = {
     get<FindingTraffic>(
       `/exploration/findings/${id}/traffic${contextTask ? `?context_task=${encodeURIComponent(contextTask)}` : ""}`,
     ),
+  findingDelivery: (id: string, contextTask?: string) =>
+    get<FindingDelivery>(`/exploration/findings/${id}/delivery${contextTask ? `?context_task=${encodeURIComponent(contextTask)}` : ""}`),
+  saveFindingDelivery: (id: string, version: number, details: FindingDeliveryDetails | null, contextTask?: string) =>
+    http<FindingDelivery>(`/exploration/findings/${id}/delivery${contextTask ? `?context_task=${encodeURIComponent(contextTask)}` : ""}`, {
+      method: "PUT", body: JSON.stringify({ version, details }),
+    }),
+  searchFindingTrafficBody: (id: string, bindingId: string, side: "request" | "response", query: string, contextTask?: string) =>
+    get<EvidenceBodySearch>(`/exploration/findings/${id}/traffic/${bindingId}/search?${new URLSearchParams({ side, q: query, ...(contextTask ? { context_task: contextTask } : {}) })}`),
   bindFindingTraffic: (id: string, traffic_refs: TrafficEvidenceRef[], contextTask?: string) =>
     post<FindingTraffic>(
       `/exploration/findings/${id}/traffic${contextTask ? `?context_task=${encodeURIComponent(contextTask)}` : ""}`,
@@ -809,7 +823,7 @@ export const api = {
   // 任务证据附件：列表 / 下载地址（图片直链同源带 cookie，可直接当 img src）。
   taskArtifacts: (taskId: string) =>
     get<{ artifacts: TaskArtifact[] }>(`/tasks/${taskId}/artifacts`).then((r) => arr(r.artifacts)),
-  artifactUrl: (taskId: string, artifactId: number) => `/api/tasks/${taskId}/artifacts/${artifactId}`,
+  artifactUrl: (taskId: string, artifactId: number | string) => `/api/tasks/${taskId}/artifacts/${artifactId}`,
   artifactContentPreview: (taskId: string, artifactId: number, entry = "") =>
     get<ArtifactContentPreview>(`/tasks/${taskId}/artifacts/${artifactId}/content-preview?entry=${encodeURIComponent(entry)}`),
   artifactFindingSuggestions: (taskId: string, artifactId: number) =>
@@ -1086,9 +1100,9 @@ export const api = {
     return r.text();
   },
   // 任务总报告 Word 导出(浏览器侧触发下载;需带 JWT)
-  downloadTaskDocx: async (task: string) => {
+  downloadTaskDocx: async (task: string, locale: ReportLocale = "zh-CN") => {
     const token = getToken();
-    const r = await fetch(`/api/report/export${tq(task)}`, {
+    const r = await fetch(`/api/report/export?${new URLSearchParams({ task, locale })}`, {
       headers: token ? { Authorization: `Bearer ${token}` } : {},
     });
     if (!r.ok) throw new Error(`docx: ${r.status}`);
@@ -1099,9 +1113,9 @@ export const api = {
     );
   },
   // 单漏洞 Word 导出
-  downloadFindingDocx: async (id: number | string) => {
+  downloadFindingDocx: async (id: number | string, locale: ReportLocale = "zh-CN", contextTask?: string) => {
     const token = getToken();
-    const r = await fetch(`/api/findings/${id}/export`, {
+    const r = await fetch(`/api/findings/${id}/export?${new URLSearchParams({ locale, ...(contextTask ? { context_task: contextTask } : {}) })}`, {
       headers: token ? { Authorization: `Bearer ${token}` } : {},
     });
     if (!r.ok) throw new Error(`docx: ${r.status}`);

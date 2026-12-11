@@ -3,12 +3,16 @@ package server
 import (
 	"archive/zip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -55,6 +59,19 @@ func writeWordBundle(ctx context.Context, dest string, fs []*db.DBFinding, rende
 	}()
 	zw := zip.NewWriter(&exportBudget{out: file, remaining: maxWordBytes, ctx: ctx})
 	remaining := maxWordBytes
+	type memberManifest struct {
+		Name                  string   `json:"name"`
+		FindingID             string   `json:"source_finding_id"`
+		Size                  int64    `json:"size"`
+		SHA256                string   `json:"sha256"`
+		EvidenceVersion       int64    `json:"evidence_version"`
+		ReportEvidenceVersion int64    `json:"report_evidence_version"`
+		SnapshotIDs           []string `json:"snapshot_ids"`
+	}
+	manifest := struct {
+		SchemaVersion int              `json:"schema_version"`
+		Members       []memberManifest `json:"members"`
+	}{SchemaVersion: 1, Members: []memberManifest{}}
 	for _, finding := range fs {
 		if err = ctx.Err(); err != nil {
 			return err
@@ -66,11 +83,24 @@ func writeWordBundle(ctx context.Context, dest string, fs []*db.DBFinding, rende
 			return err
 		}
 		limit := min(remaining, 32<<20)
-		member := &exportBudget{out: entry, remaining: limit, ctx: ctx}
+		digest := sha256.New()
+		member := &exportBudget{out: io.MultiWriter(entry, digest), remaining: limit, ctx: ctx}
 		if err = render(finding, member); err != nil {
 			return fmt.Errorf("漏洞 #%d Word 生成失败: %w", finding.ID, err)
 		}
 		remaining -= limit - member.remaining
+		snapshots := []string{}
+		for _, binding := range finding.TrafficBindings {
+			snapshots = append(snapshots, binding.SnapshotID)
+		}
+		manifest.Members = append(manifest.Members, memberManifest{Name: name, FindingID: strconv.FormatInt(finding.ID, 10), Size: limit - member.remaining, SHA256: hex.EncodeToString(digest.Sum(nil)), EvidenceVersion: finding.EvidenceVersion, ReportEvidenceVersion: finding.ReportEvidenceVersion, SnapshotIDs: snapshots})
+	}
+	entry, err := zw.Create("manifest.json")
+	if err != nil {
+		return err
+	}
+	if err = json.NewEncoder(&exportBudget{out: entry, remaining: remaining, ctx: ctx}).Encode(manifest); err != nil {
+		return err
 	}
 	if err = zw.Close(); err != nil {
 		return err
@@ -80,6 +110,11 @@ func writeWordBundle(ctx context.Context, dest string, fs []*db.DBFinding, rende
 }
 
 func (s *Server) findingsWordExport(w http.ResponseWriter, r *http.Request, filter db.FindingFilter, ids []int64, scope string) {
+	locale, err := report.ParseLocale(r.URL.Query().Get("locale"))
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
 	if len(ids) > maxWordFindings {
 		writeErr(w, 413, "单次最多导出100份Word报告，请缩小筛选或勾选范围")
 		return
@@ -128,7 +163,7 @@ func (s *Server) findingsWordExport(w http.ResponseWriter, r *http.Request, filt
 	now := time.Now()
 	dest := filepath.Join(stage, "reports.zip")
 	err = writeWordBundle(r.Context(), dest, fs, func(f *db.DBFinding, out io.Writer) error {
-		doc, err := s.findingWordDocument(f, now)
+		doc, err := s.findingWordDocument(f, now, locale)
 		if err != nil {
 			return err
 		}

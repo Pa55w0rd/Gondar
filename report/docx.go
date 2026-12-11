@@ -16,13 +16,16 @@ import (
 
 // Docx 是一份正在组装的文档;方法按顺序追加元素。
 type Docx struct {
+	locale     Locale
 	buf        bytes.Buffer
 	headerText string      // 页眉文字（SetHeaderText；空 = 默认「渗透测试报告」）
 	fonts      []docxFont  // 嵌入字体（EmbedFont；Encode 时混淆成 odttf 打包）
 	images     []docxImage // 报告插图（Image；Encode 时打包进 word/media）
 	// artifactImage 解析 Markdown 里的 ![说明](artifact:<id>)（host 注入：
 	// 从任务证据附件库取图片字节与图注）。nil = 不支持内嵌图片。
-	artifactImage func(id int64) (data []byte, caption string, ok bool)
+	artifactImage      func(id int64) (data []byte, caption string, ok bool)
+	deliveryImage      func(findingID, artifactID int64) (data []byte, caption string, ok bool)
+	deliveryImageBytes int64
 }
 
 // docxFont 一个待嵌入字体：OOXML 字体名 + TTF 原始字节。
@@ -323,7 +326,7 @@ func (d *Docx) CoverLineColored(text string, sz int, hex string, bold bool) {
 // updateFields，见 Encode）。\o "1-3" 收 Heading1-3——H4（漏洞明细小节）不进目录。
 func (d *Docx) TOC() {
 	d.buf.WriteString(`<w:p><w:fldSimple w:instr=" TOC \o &quot;1-3&quot; \h \z \u ">` +
-		`<w:r><w:t>（在 Word 中按 F9 或打印预览可刷新目录）</w:t></w:r></w:fldSimple></w:p>`)
+		`<w:r><w:t>` + esc(d.locale.text("（在 Word 中按 F9 或打印预览可刷新目录）", "（在 Word 中按 F9 或預覽列印可更新目錄）", "(Refresh the table of contents with F9 or print preview in Word.)")) + `</w:t></w:r></w:fldSimple></w:p>`)
 }
 
 // Encode 打包成 .docx 字节流。

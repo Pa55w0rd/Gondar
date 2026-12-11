@@ -7,11 +7,69 @@ import { toast } from "sonner";
 import { HttpCodeBlock } from "@/components/http-code-block";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { api } from "@/lib/api";
-import type { FindingTrafficDetail, TrafficDetail } from "@/lib/types";
+import type { EvidenceBodyPreview, EvidenceBodySearch, FindingTrafficDetail, TrafficDetail } from "@/lib/types";
+
+function EvidenceBodyPane({ findingId, bindingId, side, contextTask, head, initial }: {
+  findingId: string; bindingId: string; side: "request" | "response"; contextTask?: string; head: string; initial: EvidenceBodyPreview;
+}) {
+  const [body, setBody] = React.useState(initial);
+  const [query, setQuery] = React.useState("");
+  const [result, setResult] = React.useState<EvidenceBodySearch | null>(null);
+  const [position, setPosition] = React.useState(0);
+  const [busy, setBusy] = React.useState(false);
+  const sequence = React.useRef(0);
+  async function search() {
+    const seq = ++sequence.current;
+    setBusy(true); setResult(null);
+    try {
+      const found = await api.searchFindingTrafficBody(findingId, bindingId, side, query, contextTask);
+      if (seq !== sequence.current) return;
+      setResult(found); setPosition(0);
+      if (found.offsets.length) {
+        const page = await api.findingTrafficBody(findingId, bindingId, side, found.offsets[0], contextTask);
+        if (seq === sequence.current) setBody(page);
+      }
+    } catch (e) { if (seq === sequence.current) toast.error((e as Error).message); }
+    finally { if (seq === sequence.current) setBusy(false); }
+  }
+  async function navigate(next: number) {
+    if (!result?.offsets.length) return;
+    setBusy(true);
+    try {
+      const page = await api.findingTrafficBody(findingId, bindingId, side, result.offsets[next], contextTask);
+      setBody(page); setPosition(next);
+    } catch (e) { toast.error((e as Error).message); }
+    finally { setBusy(false); }
+  }
+  async function more() {
+    setBusy(true);
+    try {
+      const next = await api.findingTrafficBody(findingId, bindingId, side, body.next_offset, contextTask);
+      setBody((current) => ({ ...next, offset: current.offset, content: current.content + next.content }));
+    } catch (e) { toast.error((e as Error).message); }
+    finally { setBusy(false); }
+  }
+  return <div className="space-y-2">
+    <form className="flex flex-wrap items-center gap-2" onSubmit={(e) => { e.preventDefault(); void search(); }}>
+      <Input className="max-w-sm" aria-label="全文查找已存正文" placeholder="全文查找已存正文（英文忽略大小写）" maxLength={512} value={query} disabled={busy} onChange={(e) => { sequence.current++; setQuery(e.target.value); setResult(null); }} />
+      <Button size="sm" variant="outline" disabled={busy || !query}>查找全文</Button>
+      {result && <span className="text-muted-foreground text-xs" role="status">正文共 {result.total_matches} 处 · 已检查 {result.searched_bytes.toLocaleString()} 字节{result.offsets.length ? ` · 定位 ${position + 1}/${result.offsets.length}` : ""}{result.total_matches > 100 ? "（仅列前100处）" : ""}</span>}
+      {!!result?.offsets.length && <><Button type="button" size="sm" variant="outline" disabled={busy || position === 0} onClick={() => void navigate(position - 1)}>上一处</Button><Button type="button" size="sm" variant="outline" disabled={busy || position === result.offsets.length - 1} onClick={() => void navigate(position + 1)}>下一处</Button></>}
+    </form>
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <span className="text-muted-foreground text-xs">正文 {body.total.toLocaleString()} 字节 · 当前显示 {body.offset.toLocaleString()}–{body.next_offset.toLocaleString()} 字节{body.truncated || body.offset > 0 ? "（片段）" : ""}</span>
+      <Button type="button" variant="outline" size="sm" onClick={() => void api.downloadFindingTrafficBody(findingId, bindingId, side, contextTask).catch((e: Error) => toast.error(e.message))}>下载完整{side === "request" ? "请求" : "响应"}正文</Button>
+    </div>
+    <HttpCodeBlock raw={`${head.trimEnd()}\n\n${body.content}`} searchQuery={query} />
+    {body.truncated && !body.binary && <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => void more()}>加载更多正文</Button>}
+    {body.offset > 0 && <Button type="button" className="ml-2" variant="outline" size="sm" disabled={busy} onClick={() => { setBody(initial); setResult(null); }}>返回正文开头</Button>}
+  </div>;
+}
 
 export function TrafficEvidenceViewer({
   findingId,
@@ -26,7 +84,6 @@ export function TrafficEvidenceViewer({
 }) {
   const [detail, setDetail] = React.useState<FindingTrafficDetail | null>(null);
   const [error, setError] = React.useState("");
-  const [busy, setBusy] = React.useState(false);
   React.useEffect(() => {
     if (!bindingId) return;
     let active = true;
@@ -44,23 +101,6 @@ export function TrafficEvidenceViewer({
       active = false;
     };
   }, [findingId, bindingId, contextTask]);
-
-  async function more(side: "request" | "response") {
-    if (!detail || !bindingId) return;
-    setBusy(true);
-    try {
-      const next = await api.findingTrafficBody(findingId, bindingId, side, detail[side].next_offset, contextTask);
-      setDetail((current) =>
-        current?.binding.id === bindingId
-          ? { ...current, [side]: { ...next, content: current[side].content + next.content } }
-          : current,
-      );
-    } catch (e) {
-      toast.error((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  }
 
   return (
     <Dialog
@@ -88,30 +128,7 @@ export function TrafficEvidenceViewer({
             </TabsList>
             {(["request", "response"] as const).map((side) => (
               <TabsContent key={side} value={side}>
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-muted-foreground text-xs">
-                    正文 {detail[side].total.toLocaleString()} 字节{detail[side].truncated ? " · 当前为预览" : ""}
-                  </span>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() =>
-                      void api
-                        .downloadFindingTrafficBody(findingId, detail.binding.id, side, contextTask)
-                        .catch((e: Error) => toast.error(e.message))
-                    }
-                  >
-                    下载完整{side === "request" ? "请求" : "响应"}正文
-                  </Button>
-                </div>
-                <HttpCodeBlock
-                  raw={`${(side === "request" ? detail.binding.snapshot.req_head : detail.binding.snapshot.resp_head)?.trimEnd() ?? ""}\n\n${detail[side].content}`}
-                />
-                {detail[side].truncated && !detail[side].binary ? (
-                  <Button variant="outline" size="sm" disabled={busy} onClick={() => void more(side)}>
-                    加载更多正文
-                  </Button>
-                ) : null}
+                <EvidenceBodyPane key={`${detail.binding.id}/${side}`} findingId={findingId} bindingId={detail.binding.id} side={side} contextTask={contextTask} head={(side === "request" ? detail.binding.snapshot.req_head : detail.binding.snapshot.resp_head) ?? ""} initial={detail[side]} />
               </TabsContent>
             ))}
           </Tabs>

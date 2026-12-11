@@ -5,8 +5,10 @@ import { CheckIcon, CopyIcon, WrapTextIcon } from "lucide-react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { selectedPacketText } from "@/lib/http-packet-selection";
+import { evidenceTextMatches } from "@/lib/evidence-search";
 import { cn, copyText } from "@/lib/utils";
 
 function statusTone(status: number) {
@@ -112,9 +114,11 @@ function HighlightedBody({ body, format }: { body: string; format: BodyFormat })
   return body;
 }
 
-export function HttpCodeBlock({ raw }: { raw: string }) {
+export function HttpCodeBlock({ raw, searchQuery }: { raw: string; searchQuery?: string }) {
   const [wrapLines, setWrapLines] = React.useState(true);
   const [copied, setCopied] = React.useState(false);
+  const [localQuery, setLocalQuery] = React.useState("");
+  const query = searchQuery ?? localQuery;
   const value = raw || "（空）";
   // replaceAll 要 Chrome 85 / Safari 13.1；国产内置浏览器（X5）可能更旧，
   // 用 split/join 做等价替换，零兼容风险。
@@ -139,6 +143,18 @@ export function HttpCodeBlock({ raw }: { raw: string }) {
   };
 
   const renderLine = (line: string, index: number) => {
+    if (query) {
+      const matches = evidenceTextMatches(line, query);
+      const parts: React.ReactNode[] = [];
+      let cursor = 0;
+      for (const start of matches) {
+        parts.push(line.slice(cursor, start));
+        parts.push(<mark key={start} className="rounded bg-yellow-200 text-black dark:bg-yellow-700 dark:text-white">{line.slice(start, start + query.length)}</mark>);
+        cursor = start + query.length;
+      }
+      parts.push(line.slice(cursor));
+      return parts;
+    }
     if (index === 0) return <StartLine line={line} />;
     if (separator < 0 || index < separator) return <HeaderLine line={line} />;
     if (index === separator) return null;
@@ -147,6 +163,10 @@ export function HttpCodeBlock({ raw }: { raw: string }) {
 
   return (
     <div className="relative mx-3 my-4 overflow-hidden rounded-md border bg-background shadow-xs">
+      {searchQuery === undefined && <div className="flex items-center gap-2 border-b px-2 py-2 pr-20">
+        <Input aria-label="查找当前报文" placeholder="查找当前已加载报文" value={localQuery} maxLength={512} onChange={(e) => setLocalQuery(e.target.value)} className="h-7 max-w-xs text-xs" />
+        <span className="shrink-0 text-muted-foreground text-xs" role="status">{localQuery ? `${evidenceTextMatches(value, localQuery).length} 处` : "字面匹配"}</span>
+      </div>}
       <div className="absolute top-2 right-2 flex items-center gap-0.5 rounded-md border bg-background/95 p-0.5 shadow-xs">
         <Tooltip>
           <TooltipTrigger asChild>

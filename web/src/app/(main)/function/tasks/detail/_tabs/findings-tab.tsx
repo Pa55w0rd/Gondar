@@ -10,6 +10,7 @@ import { toast } from "sonner";
 import { EvidenceView } from "@/components/evidence-view";
 import { StatusBadge } from "@/components/status-badge";
 import { FindingTrafficPanel } from "@/components/finding-traffic-panel";
+import { FindingDeliveryPanel } from "@/components/finding-delivery-panel";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger } from "@/components/ui/select";
@@ -136,6 +137,7 @@ function Row({
               {/* 报文查看器直接放进内联展开（用户反馈：以前要跳到发现详情页才能看，
                   这里只有一坨 evidence JSON；现在展开即看请求/响应报文）。 */}
               <div className="mb-3">
+                <div className="mb-3"><FindingDeliveryPanel key={`${f.finding_id}/${contextTaskId}`} findingId={String(f.finding_id)} contextTask={contextTaskId} readOnly={f.inherited} onChanged={() => {}} /></div>
                 <FindingTrafficPanel
                   findingId={String(f.finding_id)}
                   contextTask={contextTaskId}

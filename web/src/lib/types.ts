@@ -539,6 +539,7 @@ export interface FindingAsset {
 }
 
 export interface Finding {
+  delivery_details?: FindingDeliveryDetails;
   report_source?: FindingReportSource;
   report_review?: {
     state: "supported" | "insufficient" | "conflicting" | "unavailable";
@@ -1822,6 +1823,51 @@ export interface FindingTrafficDetail {
   request: EvidenceBodyPreview;
   response: EvidenceBodyPreview;
 }
+
+/** 人工整理的已有交付材料；步骤只描述已保存的内容。 */
+export interface FindingDeliveryStep {
+  title: string;
+  description: string;
+  request: string;
+  response: string;
+  expected: string;
+  observation: string;
+  proves: string;
+  binding_ids: string[];
+  artifact_ids: string[];
+}
+export interface FindingDeliveryDetails {
+  schema_version: number;
+  entry_point: string;
+  prerequisites: string[];
+  steps: FindingDeliveryStep[];
+  provenance: string;
+}
+export interface FindingDelivery {
+  finding_id: string;
+  version: number;
+  details: FindingDeliveryDetails | null;
+  missing_binding_ids: string[];
+  missing_artifact_ids: string[];
+  artifacts?: FindingDeliveryArtifact[];
+  changed?: boolean;
+}
+export interface EvidenceBodySearch {
+  side: "request" | "response";
+  total_matches: number;
+  offsets: number[];
+  searched_bytes: number;
+  complete: boolean;
+}
+export interface FindingDeliveryArtifact {
+  id: string;
+  task_id: string;
+  name: string;
+  note: string;
+  sha256: string;
+  size_bytes: number;
+}
+export type ReportLocale = "zh-CN" | "zh-TW" | "en-US";
 
 /** GET /api/update/check —— 当前版本与 GitHub 最新正式版的比较结果。 */
 export interface UpdateCheck {

@@ -182,6 +182,22 @@ export function findingDeliveryMarkdown(finding: Finding): string {
       lines.push("", "已存响应编号 " + finding.report_review.references.map(inlineText).join("、"));
     }
   }
+  const details = finding.delivery_details;
+  if (details) {
+    const field = (label: string, value: string) => { if (value) lines.push("", "**" + label + "**", "", evidenceBlock(redactFindingReportText(value))); };
+    lines.push("", "## 结构化交付材料");
+    field("验证入口", details.entry_point);
+    details.prerequisites.forEach((condition, i) => field(`验证前提 ${i + 1}`, condition));
+    details.steps.forEach((step, i) => {
+      field(`步骤 ${i + 1}`, step.title || "已有材料");
+      field("已有过程说明", step.description); field("验证条件与预期", step.expected);
+      field("实际观察", step.observation); field("支持的结论与局限", step.proves);
+      field("请求片段（人工整理）", step.request); field("响应片段（人工整理）", step.response);
+      lines.push("", step.binding_ids.length ? "证据引用编号 " + step.binding_ids.map(inlineText).join("、") : "本步尚未引用报文原件。");
+      if (step.artifact_ids?.length) lines.push("", "截图附件编号 " + step.artifact_ids.map(inlineText).join("、"));
+    });
+    field("材料来源与局限", details.provenance);
+  }
   const gaps = findingDeliveryGaps(finding);
   if (gaps.length) lines.push("", "## 交付缺口", "", ...gaps.map((gap) => "- " + inlineText(gap)));
   return lines.join("\n");

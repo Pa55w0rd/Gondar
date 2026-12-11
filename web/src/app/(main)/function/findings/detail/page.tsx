@@ -21,6 +21,8 @@ import { FindingDeliveryReport } from "@/components/finding-delivery-report";
 import { FindingReportSource } from "@/components/finding-report-source";
 import { FindingRetestPanel } from "@/components/finding-retest-panel";
 import { FindingTrafficPanel } from "@/components/finding-traffic-panel";
+import { FindingDeliveryPanel } from "@/components/finding-delivery-panel";
+import { ReportLocaleSelect } from "@/components/report-locale-select";
 import { Markdown } from "@/components/markdown";
 import { StatusBadge } from "@/components/status-badge";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -37,7 +39,7 @@ import { ZoomableImageDialog } from "@/components/zoomable-image-dialog";
 import { api } from "@/lib/api";
 import { findingHasStaleReport, findingReportVersionLabel, redactFindingReportText } from "@/lib/finding-delivery";
 import { statusMeta } from "@/lib/status";
-import type { Finding, FindingStatus, Severity, TaskArtifact } from "@/lib/types";
+import type { Finding, FindingStatus, Severity, TaskArtifact, ReportLocale } from "@/lib/types";
 
 import { FindingLineageView } from "./lineage";
 
@@ -73,6 +75,7 @@ function FindingDetailInner() {
   const id = searchParams.get("id") ?? "";
   const contextTaskId = searchParams.get("context_task") ?? "";
   const [exporting, setExporting] = React.useState(false);
+  const [reportLocale, setReportLocale] = React.useState<ReportLocale>("zh-CN");
   const [finding, setFinding] = React.useState<Finding | null>(null);
   const [loaded, setLoaded] = React.useState(false);
   const [tab, setTab] = React.useState("overview");
@@ -160,6 +163,7 @@ function FindingDetailInner() {
           </h1>
           <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-muted-foreground text-xs">#{finding.id}</code>
           <Separator orientation="vertical" className="mx-1 h-4" />
+          <ReportLocaleSelect value={reportLocale} onChange={setReportLocale} disabled={exporting} />
           <Button
             size="sm"
             variant="outline"
@@ -167,7 +171,7 @@ function FindingDetailInner() {
             onClick={async () => {
               setExporting(true);
               try {
-                await api.downloadFindingDocx(finding.id);
+                await api.downloadFindingDocx(finding.id, reportLocale, contextTaskId || undefined);
                 toast.success("Word 已开始下载（含证据附件，文件较大请稍候）");
               } catch (e) {
                 toast.error(`导出失败：${(e as Error).message}`);
@@ -402,6 +406,7 @@ function FindingDetailInner() {
         <TabsContent value="delivery" className="mt-0 space-y-4">
           <FindingDeliveryReport finding={finding} />
           <div className="mx-auto flex max-w-5xl flex-col gap-4">
+            <FindingDeliveryPanel key={`delivery-material-${id}/${contextTaskId}`} findingId={id} contextTask={contextTaskId || undefined} readOnly={finding.inherited} onChanged={load} />
             <FindingShots
               taskId={finding.task_id || contextTaskId}
               findingId={finding.id}

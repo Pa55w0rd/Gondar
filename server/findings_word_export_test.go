@@ -4,6 +4,9 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -33,10 +36,20 @@ func TestWordBundleRendersEachFindingAndPropagatesFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer outer.Close()
-	if len(outer.File) != 2 {
+	if len(outer.File) != 3 {
 		t.Fatalf("entries=%d", len(outer.File))
 	}
 	names := map[string]bool{}
+	memberBytes := map[string][]byte{}
+	var manifest struct {
+		SchemaVersion int `json:"schema_version"`
+		Members       []struct {
+			Name      string `json:"name"`
+			FindingID string `json:"source_finding_id"`
+			Size      int64  `json:"size"`
+			SHA256    string `json:"sha256"`
+		} `json:"members"`
+	}
 	for _, entry := range outer.File {
 		if names[entry.Name] || !utf8.ValidString(entry.Name) {
 			t.Fatal("duplicate or invalid UTF8 Word member name")
@@ -54,12 +67,29 @@ func TestWordBundleRendersEachFindingAndPropagatesFailure(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if entry.Name == "manifest.json" {
+			if err := json.Unmarshal(data, &manifest); err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
+		memberBytes[entry.Name] = data
 		inner, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 		if err != nil {
 			t.Fatal(err)
 		}
 		if _, err := inner.Open("word/document.xml"); err != nil {
 			t.Fatal(err)
+		}
+	}
+	if manifest.SchemaVersion != 1 || len(manifest.Members) != 2 {
+		t.Fatal("incomplete member manifest")
+	}
+	for _, member := range manifest.Members {
+		data, ok := memberBytes[member.Name]
+		digest := sha256.Sum256(data)
+		if !ok || member.Size != int64(len(data)) || member.SHA256 != hex.EncodeToString(digest[:]) || (member.FindingID != "7" && member.FindingID != "8") {
+			t.Fatal("member hash/size/source mismatch")
 		}
 	}
 	broken := filepath.Join(t.TempDir(), "failed.zip")
@@ -125,7 +155,7 @@ func TestWordBundleHTTPRangeAndEvidenceMetadata(t *testing.T) {
 		t.Fatalf("valid export: %d %s", w.Code, w.Body)
 	}
 	outer, err := zip.NewReader(bytes.NewReader(w.Body.Bytes()), int64(w.Body.Len()))
-	if err != nil || len(outer.File) != 1 {
+	if err != nil || len(outer.File) != 2 {
 		t.Fatalf("selected export incomplete: %v", err)
 	}
 	entry, err := outer.File[0].Open()

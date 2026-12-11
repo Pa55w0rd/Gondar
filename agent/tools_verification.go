@@ -47,6 +47,7 @@ func (t *ToolSet) recordVerification() actool.CoreTool {
 			"state区分not_tested未测、blocked被防护阻断、missing_prerequisite缺前提、negative有效阴性、confirmed影响已证实、inconclusive证据不足。"+
 			"一次阴性仅覆盖当前格，不能排除同端点其他参数/身份/表示法或整类漏洞。"+
 			"证据先用实际工具结果、record_fact或save_evidence保存，再引用本任务activity_id/node_id/artifact_id；缺回执不能凑造。"+
+			"每次显式提供顶层observation：填写已有证据支持的本格实际观察；summary或evidence[].observation不能替代，not_tested可传空串。漏参只补记账，不重放目标操作。"+
 			"negative需要正常baseline、实际test和control对照；confirmed需要baseline、test和真实impact，并明确prerequisites_met=true。"+
 			"这里只记录验证事实，不代替report_finding创建漏洞。缺账号、WAF/限流、超时、会话失效应保留受阻/不确定。"+
 			"首次返回稳定id和revision=1；更新前list_verifications(id)取最新expected_revision。旧修订保留，相同观察/证据含义重试或仅时间变化不算进展；改变已证实/阴性结论必须解释change_reason。",
@@ -54,7 +55,7 @@ func (t *ToolSet) recordVerification() actool.CoreTool {
 			"target":            verificationTargetSchema(),
 			"state":             map[string]any{"type": "string", "enum": []string{"not_tested", "blocked", "missing_prerequisite", "negative", "confirmed", "inconclusive"}},
 			"summary":           str("简短展示摘要；不靠修改标题制造新进展"),
-			"observation":       str("实际观察及仅对当前格成立的结论，不粘大段原始响应；非未测状态必填"),
+			"observation":       str("必填的顶层实际观察及仅对当前格成立的结论，依据已有证据填写；不能用summary或evidence[].observation替代。仅not_tested可为空串"),
 			"prerequisites_met": map[string]any{"type": "boolean", "description": "账号/登录态、目标对象、环境和对照已有效；阴性和证实状态必须为true"},
 			"evidence": map[string]any{"type": "array", "maxItems": 16, "items": obj(map[string]any{
 				"role":        map[string]any{"type": "string", "enum": []string{"baseline", "test", "control", "impact", "blocker"}},
@@ -70,7 +71,7 @@ func (t *ToolSet) recordVerification() actool.CoreTool {
 			"change_reason":         str("改变已有证实或阴性结论时解释原因；旧证据继续保留"),
 			"observed_at":           str("可选RFC3339观察时间；仅刷新时间不新增修订或刷新进展"),
 			"repair_of":             str("仅修正原target缺失或格式错误时，填宿主保存核对提示中的invalid:失败编号；成功保存后关联核销该失败，已有target字段必须保持一致"),
-		}, "target", "state", "summary")),
+		}, "target", "state", "summary", "observation")),
 		func(ctx context.Context, input json.RawMessage) (actool.Result, error) {
 			var in db.VerificationUpdate
 			if err := json.Unmarshal(input, &in); err != nil {

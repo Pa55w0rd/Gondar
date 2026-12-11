@@ -1189,6 +1189,7 @@ CREATE TRIGGER trg_conversation_retest_delete BEFORE DELETE ON conversations
     FOR EACH ROW EXECUTE FUNCTION stop_deleted_conversation_retest();
 
 ALTER TABLE findings ADD COLUMN IF NOT EXISTS evidence_version BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS delivery_details JSONB NOT NULL DEFAULT '{}';
 ALTER TABLE findings ADD COLUMN IF NOT EXISTS report_evidence_version BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE findings ADD COLUMN IF NOT EXISTS report_source JSONB;
 ALTER TABLE findings ADD COLUMN IF NOT EXISTS artifact_evidence_version BIGINT NOT NULL DEFAULT 0;

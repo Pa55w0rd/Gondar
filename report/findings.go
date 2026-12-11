@@ -91,6 +91,7 @@ func FindingsMarkdown(fs []*db.DBFinding, generatedAt time.Time, assetNames ...m
 			b.WriteString("\n\n")
 		}
 		writeFindingReviewMarkdown(&b, f)
+		writeDeliveryDetailsMarkdown(&b, f)
 		b.WriteString(findingTrafficMarkdown(f, false))
 		b.WriteString("---\n\n")
 	}
@@ -127,6 +128,7 @@ func SingleFindingMarkdown(f *db.DBFinding, generatedAt time.Time, assetNames ..
 		b.WriteString("\n")
 	}
 	writeFindingReviewMarkdown(&b, f)
+	writeDeliveryDetailsMarkdown(&b, f)
 	b.WriteString(findingTrafficMarkdown(f, true))
 	return b.String()
 }
