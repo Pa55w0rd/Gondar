@@ -153,6 +153,10 @@ func (s *Server) exportTaskDocx(w http.ResponseWriter, r *http.Request) {
 		evidenceError(w, err)
 		return
 	}
+	if err = s.evidenceStore().LoadReportBodies(r.Context(), findings); err != nil {
+		evidenceError(w, err)
+		return
+	}
 	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
 	counts, appendix, err := s.reportTaskAssets(r.Context(), taskID, true)
 	if err != nil {
@@ -307,6 +311,10 @@ func (s *Server) exportFindingDocx(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err = s.evidenceStore().StageFindingsExport(r.Context(), []*db.DBFinding{f}, "", false); err != nil {
+		evidenceError(w, err)
+		return
+	}
+	if err = s.evidenceStore().LoadReportBodies(r.Context(), []*db.DBFinding{f}); err != nil {
 		evidenceError(w, err)
 		return
 	}

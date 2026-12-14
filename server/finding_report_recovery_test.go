@@ -214,6 +214,14 @@ func TestReportRecoveryCitesOnlyReadableSavedEvidence(t *testing.T) {
 			if err := os.WriteFile(blob, body, 0o600); err != nil {
 				t.Fatal(err)
 			}
+			// Full exports verify both originals, including the empty request body.
+			emptyBlob := filepath.Join(s.evidenceStore().Dir, "blobs", snapshot.ReqHash[:2], snapshot.ReqHash+".bin")
+			if err := os.MkdirAll(filepath.Dir(emptyBlob), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(emptyBlob, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
 			job, err := s.m.pg.ClaimFindingReportRecovery(t.Context(), time.Now(), time.Hour)
 			if err != nil || job == nil || len(job.Traffic.Bindings) != 1 {
 				t.Fatalf("claim failed: %+v %v", job, err)
@@ -268,6 +276,12 @@ func TestReportRecoveryCitesOnlyReadableSavedEvidence(t *testing.T) {
 			s.m.assets = s.m.pg.Assets()
 			w := httptest.NewRecorder()
 			s.getReport(w, httptest.NewRequest(http.MethodGet, "/api/report?task="+taskID, nil))
+			if corrupt {
+				if w.Code == http.StatusOK || w.Header().Get("Content-Disposition") != "" {
+					t.Fatal("corrupt original was delivered as a successful complete report")
+				}
+				return
+			}
 			if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "详细报告已交付") || !strings.Contains(w.Body.String(), f.ReportReview.Reason) {
 				t.Fatal("report export omitted the delivery status or review limitation")
 			}

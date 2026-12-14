@@ -1076,6 +1076,30 @@ export interface Audit {
 }
 
 // ---- Traffic ----
+export interface TrafficStoragePolicy {
+  retention_days: number;
+  max_bytes: number;
+  compress: boolean;
+  warn_percent: number;
+}
+export interface TrafficStorageStatus {
+  policy: TrafficStoragePolicy;
+  managed: boolean;
+  checked_at: number;
+  traffic_bytes: number;
+  evidence_bytes: number;
+  used_bytes: number;
+  free_bytes: number;
+  protected_exchanges: number;
+  protected_tasks: number;
+  deleted_exchanges: number;
+  compressed_saved_bytes: number;
+  dropped_storage: number;
+  warning: boolean;
+  paused: boolean;
+  reason: string;
+  error?: string;
+}
 export interface TrafficExchange {
   id: string;
   ts: string;
@@ -1088,6 +1112,7 @@ export interface TrafficExchange {
 }
 
 export interface TrafficResp {
+	storage?: TrafficStorageStatus;
   capture_stats?: { recorded: number; failed: number; dropped_pressure: number; streamed_unrecorded: number; pending: number; pending_bytes: number; last_loss_at?: number; max_pending_bytes: number; max_pending: number };
   enabled: boolean;
   proxy?: string;
@@ -1112,6 +1137,7 @@ export interface TrafficHost {
 
 // ---- App settings (runtime toggles) ----
 export interface Settings {
+	traffic_storage?: TrafficStoragePolicy;
   traffic_capture: boolean;
   agent_traffic_binding: boolean; // Agent 自动绑定流量证据，默认关闭；不影响人工绑定
   llm_record: boolean; // LLM 录制开关（默认关）；关闭时不记录任何 LLM 调用
@@ -1838,6 +1864,7 @@ export interface FindingDeliveryStep {
 }
 export interface FindingDeliveryDetails {
   schema_version: number;
+  source?: "manual" | "recorded_evidence";
   entry_point: string;
   prerequisites: string[];
   steps: FindingDeliveryStep[];

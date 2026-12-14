@@ -33,6 +33,7 @@ import (
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
 	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
+	"gondar/blobstore"
 	"gondar/db"
 	_ "modernc.org/sqlite"
 )
@@ -135,6 +136,7 @@ const TrafficSearchDescription = "查询记录代理已抓取的目标流量（�
 
 // Traffic runs the recording proxy and owns the file tree + index.
 type Traffic struct {
+	storage         storageGovernance
 	captureMu       sync.Mutex
 	captureWG       sync.WaitGroup
 	captureClosing  bool
@@ -555,10 +557,11 @@ func proxyCausedErr(err error) bool {
 // above maxInlineBody spill to the content-addressed blob store.
 func (t *Traffic) record(f *mproxy.Flow) {
 	committed := false
+	storageSkipped := false
 	defer func() {
 		if committed {
 			t.captureRecorded.Add(1)
-		} else {
+		} else if !storageSkipped {
 			t.captureFailed.Add(1)
 			t.captureLastLoss.Store(time.Now().Unix())
 		}
@@ -578,10 +581,18 @@ func (t *Traffic) record(f *mproxy.Flow) {
 	url := f.Request.URL.String()
 	reqHead := fmt.Sprintf("%s %s %s\n%s", method, f.Request.URL.RequestURI(), f.Request.Proto, requestHeaderLines(f.Request))
 	respHead := fmt.Sprintf("HTTP %d\n%s", f.Response.StatusCode, headerLines(f.Response.Header))
+	if !t.storageAdmission(int64(len(f.Request.Body)+len(f.Response.Body)+len(reqHead)+len(respHead)) + (64 << 10)) {
+		storageSkipped = true
+		return
+	}
 	// Bodies are spilled before the transaction opens: blob writes are filesystem
 	// work and must not sit inside the SQLite write lock.
 	reqB := t.spill(f.Request.Body, f.Request.Header.Get("Content-Type"))
 	respB := t.spill(f.Response.Body, ct)
+	if err := errors.Join(reqB.err, respB.err); err != nil {
+		log.Printf("[traffic] 完整正文写入失败，未保存截断记录: %v", err)
+		return
+	}
 
 	tx, err := t.db.Begin()
 	if err != nil {
@@ -633,11 +644,16 @@ VALUES(?,?,?,?,?,?,?)`,
 		}
 	}
 
+	if !t.storageCommitAllowed(tx) {
+		storageSkipped = true
+		return
+	}
 	if err := tx.Commit(); err != nil {
 		log.Printf("[traffic] 记录 %s 失败（提交）：%v", url, err)
 		return
 	}
 	committed = true
+	t.refreshStorageAfterRecord()
 	t.completeRepeaterCaptureWithID(f, id)
 }
 
@@ -648,6 +664,7 @@ type storedBody struct {
 	inline []byte
 	hash   string
 	index  string
+	err    error
 }
 
 // spill decides where one body lives. Small bodies stay inline. Large ones are
@@ -666,7 +683,8 @@ func (t *Traffic) spill(body []byte, contentType string) storedBody {
 		}
 		return string(clipBytes(body, maxIndexBody))
 	}
-	if len(body) <= maxInlineBody {
+	compress := t.CompressionEnabled()
+	if len(body) <= maxInlineBody && !(compress && len(body) >= 1024) {
 		return storedBody{inline: body, index: indexText()}
 	}
 
@@ -677,14 +695,26 @@ func (t *Traffic) spill(body []byte, contentType string) storedBody {
 	blobDir := filepath.Join(t.dir, "_blobs", "sha256", h[:2])
 	if err := os.MkdirAll(blobDir, 0o755); err != nil {
 		log.Printf("[traffic] 创建 blob 目录失败：%v", err)
-		return storedBody{inline: clipBytes(body, blobPreview), index: indexText()}
+		return storedBody{err: err}
 	}
 	blobPath := filepath.Join(blobDir, h+".bin")
-	if _, err := os.Stat(blobPath); os.IsNotExist(err) {
-		if err := os.WriteFile(blobPath, body, 0o644); err != nil {
-			log.Printf("[traffic] 写 blob %s 失败：%v", h, err)
-			return storedBody{inline: clipBytes(body, blobPreview), index: indexText()}
-		}
+	stage, err := os.CreateTemp(blobDir, ".capture-")
+	if err != nil {
+		return storedBody{err: err}
+	}
+	defer func() { stage.Close(); os.Remove(stage.Name()) }()
+	if _, err = stage.Write(body); err != nil {
+		return storedBody{err: err}
+	}
+	if err = stage.Close(); err != nil {
+		return storedBody{err: err}
+	}
+	r, err := blobstore.Install(stage.Name(), blobPath, h, int64(len(body)), compress)
+	if err != nil {
+		return storedBody{err: err}
+	}
+	if r.Created {
+		t.noteTrafficStorage(r.Bytes)
 	}
 	sb := storedBody{hash: h, index: indexText()}
 	if text {
@@ -825,7 +855,9 @@ func (t *Traffic) blobPath(hash string) (string, error) {
 	}
 	for _, p := range []string{
 		filepath.Join(t.dir, "_blobs", "sha256", hash[:2], hash+".bin"),
+		filepath.Join(t.dir, "_blobs", "sha256", hash[:2], hash+".bin.gz"),
 		filepath.Join(t.dir, "_blobs", "sha256", hash[:2], hash[2:4], hash+".bin"),
+		filepath.Join(t.dir, "_blobs", "sha256", hash[:2], hash[2:4], hash+".bin.gz"),
 	} {
 		if st, err := os.Stat(p); err == nil && !st.IsDir() {
 			return p, nil
@@ -837,21 +869,13 @@ func (t *Traffic) blobPath(hash string) (string, error) {
 // Blob opens a spilled body for streaming; the caller must close the file.
 // Streaming matters here: the driver exposes no incremental BLOB API, so keeping
 // large bodies on disk is what lets them be served without loading them whole.
-func (t *Traffic) Blob(hash string) (*os.File, int64, error) {
+func (t *Traffic) Blob(hash string) (*blobstore.File, int64, error) {
 	p, err := t.blobPath(hash)
 	if err != nil {
 		return nil, 0, err
 	}
-	f, err := os.Open(p)
-	if err != nil {
-		return nil, 0, err
-	}
-	st, err := f.Stat()
-	if err != nil {
-		f.Close()
-		return nil, 0, err
-	}
-	return f, st.Size(), nil
+	p = strings.TrimSuffix(p, ".gz")
+	return blobstore.Open(p, strings.ToLower(strings.TrimSpace(hash)), -1)
 }
 
 // BlobRange reads at most length bytes of a blob from offset, and reports the
@@ -1094,6 +1118,14 @@ func (t *Traffic) Get(id string) (req, resp string, err error) {
 FROM exchange_bodies b JOIN exchanges e ON e.id=b.id WHERE b.id=?`, id).
 		Scan(&reqHead, &reqBody, &reqBlob, &respHead, &respBody, &respBlob, &reqLen, &respLen)
 	if err == nil {
+		// Compressing a formerly inline body must not shorten traffic_get or the
+		// packet viewer. Keep their existing 256KiB visibility boundary unchanged.
+		if reqBody, err = t.expandSmallBody(reqBody, &reqBlob, reqLen); err != nil {
+			return "", "", err
+		}
+		if respBody, err = t.expandSmallBody(respBody, &respBlob, respLen); err != nil {
+			return "", "", err
+		}
 		return assembleRaw(reqHead, reqBody, reqBlob, reqLen), assembleRaw(respHead, respBody, respBlob, respLen), nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
@@ -1110,6 +1142,29 @@ FROM exchange_bodies b JOIN exchanges e ON e.id=b.id WHERE b.id=?`, id).
 	rb, _ := os.ReadFile(filepath.Join(t.dir, rel, "request.http"))
 	pb, _ := os.ReadFile(filepath.Join(t.dir, rel, "response.http"))
 	return string(rb), string(pb), nil
+}
+
+func (t *Traffic) expandSmallBody(preview []byte, blob *sql.NullString, total int) ([]byte, error) {
+	if !blob.Valid || blob.String == "" || total <= 0 || total > maxInlineBody {
+		return preview, nil
+	}
+	f, n, e := t.Blob(blob.String)
+	if e != nil {
+		return nil, e
+	}
+	defer f.Close()
+	if n != int64(total) {
+		return nil, errors.New("完整正文与流量登记长度不匹配")
+	}
+	data, e := io.ReadAll(io.LimitReader(f, int64(total)+1))
+	if e != nil {
+		return nil, e
+	}
+	if len(data) != total {
+		return nil, errors.New("正文读取不完整")
+	}
+	*blob = sql.NullString{}
+	return data, nil
 }
 
 // assembleRaw rebuilds one side's raw HTTP text: head, blank line, body. A body
@@ -1848,6 +1903,7 @@ func (t *Traffic) reclaim() {
 	}
 	t.reaping.Go(func() {
 		defer t.reclaiming.Store(false)
+		defer t.RequestStorageCheck()
 		// One pinned connection for the whole pass: a long reclamation issues
 		// hundreds of statements, and letting the pool hand each one a different
 		// connection would both churn connections and split the freelist readings
@@ -1975,7 +2031,7 @@ func (t *Traffic) gcBlobs() error {
 			}
 			return nil
 		}
-		h := strings.TrimSuffix(d.Name(), ".bin")
+		h := strings.TrimSuffix(strings.TrimSuffix(d.Name(), ".gz"), ".bin")
 		if _, ok := refs[h]; !ok {
 			os.Remove(p)
 		}
@@ -2009,7 +2065,7 @@ func (t *Traffic) legacyBlobRefs(refs map[string]struct{}) error {
 	blobRe := regexp.MustCompile(`@blob sha256:([0-9a-f]{64})`)
 	return filepath.WalkDir(t.dir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d == nil {
-			return nil // skip unreadable entries
+			return err
 		}
 		if d.IsDir() {
 			// _blobs/_index/_ca never contain references; skip their subtrees.
@@ -2023,7 +2079,7 @@ func (t *Traffic) legacyBlobRefs(refs map[string]struct{}) error {
 		}
 		b, err := os.ReadFile(p)
 		if err != nil {
-			return nil
+			return err
 		}
 		for _, m := range blobRe.FindAllSubmatch(b, -1) {
 			refs[string(m[1])] = struct{}{}

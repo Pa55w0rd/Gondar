@@ -20,7 +20,13 @@ import (
 )
 
 func (s *Server) evidenceStore() *evidence.Store {
-	return evidence.New(s.m.pg, s.m.traffic, filepath.Join(s.m.dir, "evidence"))
+	store := evidence.New(s.m.pg, s.m.traffic, filepath.Join(s.m.dir, "evidence"))
+	store.Compress = s.m.TrafficStoragePolicy().Compress
+	store.Compression = func() bool { return s.m.TrafficStoragePolicy().Compress }
+	if s.m.traffic != nil {
+		store.StorageDelta = s.m.traffic.NoteEvidenceStorage
+	}
+	return store
 }
 
 // Add only new optional properties; preserve edited descriptions, existing

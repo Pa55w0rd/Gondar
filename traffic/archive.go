@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"gondar/blobstore"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -103,15 +105,19 @@ FROM exchange_bodies WHERE id=?`, item.ID).Scan(&item.ReqHead, &item.ReqBody, &r
 		return 0, err
 	}
 	for hash := range blobs {
-		source, err := t.blobPath(hash)
+		source, _, err := t.Blob(hash)
 		if err != nil {
 			return 0, err
 		}
-		data, err := os.ReadFile(source)
+		out, err := os.Create(filepath.Join(dir, "blobs", hash+".bin"))
 		if err != nil {
+			source.Close()
 			return 0, err
 		}
-		if err := os.WriteFile(filepath.Join(dir, "blobs", hash+".bin"), data, 0o600); err != nil {
+		_, copyErr := io.Copy(out, source)
+		closeErr := out.Close()
+		source.Close()
+		if err = errors.Join(copyErr, closeErr); err != nil {
 			return 0, err
 		}
 		snapshot.Blobs = append(snapshot.Blobs, hash)
@@ -162,13 +168,12 @@ func (t *Traffic) ImportArchive(dir string) (int64, error) {
 			return 0, fmt.Errorf("traffic blob checksum mismatch: %s", hash)
 		}
 		destination := filepath.Join(t.dir, "_blobs", "sha256", hash[:2], hash+".bin")
-		if _, err := os.Stat(destination); os.IsNotExist(err) {
-			if err := os.MkdirAll(filepath.Dir(destination), 0o755); err != nil {
-				return 0, err
-			}
-			if err := os.WriteFile(destination, data, 0o644); err != nil {
-				return 0, err
-			}
+		r, err := blobstore.Install(filepath.Join(dir, "blobs", hash+".bin"), destination, hash, int64(len(data)), t.CompressionEnabled())
+		if err != nil {
+			return 0, err
+		}
+		if r.Created {
+			t.noteTrafficStorage(r.Bytes)
 		}
 	}
 	tx, err := t.db.Begin()
@@ -205,7 +210,15 @@ VALUES(?,?,?,?,?,?,?)`, item.ID, item.ReqHead, item.ReqBody, nullIfEmpty(item.Re
 			if err := tx.QueryRow(`SELECT rowid FROM exchanges WHERE id=?`, item.ID).Scan(&rowID); err != nil {
 				return imported, err
 			}
-			content := strings.Join([]string{item.URL, item.ReqHead, string(item.ReqBody), item.RespHead, string(item.RespBody)}, "\n")
+			reqIndex, err := t.archiveBodyIndex(item.ReqBody, item.ReqBlob, "")
+			if err != nil {
+				return imported, err
+			}
+			respIndex, err := t.archiveBodyIndex(item.RespBody, item.RespBlob, item.ContentType)
+			if err != nil {
+				return imported, err
+			}
+			content := strings.Join([]string{item.URL, item.ReqHead, reqIndex, item.RespHead, respIndex}, "\n")
 			if _, err := tx.Exec(`INSERT INTO ex_fts(rowid,content) VALUES(?,?)`, rowID, content); err != nil {
 				return imported, err
 			}
@@ -216,6 +229,25 @@ VALUES(?,?,?,?,?,?,?)`, item.ID, item.ReqHead, item.ReqBody, nullIfEmpty(item.Re
 		return imported, err
 	}
 	return imported, nil
+}
+
+func (t *Traffic) archiveBodyIndex(inline []byte, hash, contentType string) (string, error) {
+	data := inline
+	if hash != "" {
+		f, _, e := t.Blob(hash)
+		if e != nil {
+			return "", e
+		}
+		data, e = io.ReadAll(io.LimitReader(f, maxIndexBody))
+		f.Close()
+		if e != nil {
+			return "", e
+		}
+	}
+	if isBinaryBody(contentType, data) {
+		return "", nil
+	}
+	return string(clipBytes(data, maxIndexBody)), nil
 }
 
 func uniqueArchiveHosts(hosts []string) []string {

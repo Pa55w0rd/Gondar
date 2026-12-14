@@ -196,8 +196,20 @@ func TestFindingVerificationRevisionTargetAndStoredSources(t *testing.T) {
 	}
 	ref := &FindingVerificationRef{ID: receipt.Record.ID, ExpectedRevision: receipt.Record.Revision, Target: receipt.Record.Target}
 	input := RecordFindingInput{TaskID: task.ID, ExplorationID: task.ExplorationID, VulnClass: "其他", Name: "revision", Severity: "low", Summary: "合成", Evidence: "真实出处", Automatic: true, Provenance: &FindingProvenanceInput{Verification: ref}}
-	if _, err = store.RecordFinding(t.Context(), input); err != nil {
+	finding, err := store.RecordFinding(t.Context(), input)
+	if err != nil {
 		t.Fatal(err)
+	}
+	delivery, err := d.GetFindingDelivery(t.Context(), finding.FindingID)
+	if err != nil || delivery.Details == nil {
+		t.Fatalf("verified saved records were not structured: %v", err)
+	}
+	seenObservation := false
+	for _, step := range delivery.Details.Steps {
+		seenObservation = seenObservation || step.Observation == update.Observation
+	}
+	if !seenObservation || !strings.Contains(strings.Join(delivery.Details.Prerequisites, "\n"), update.Target.Identity) {
+		t.Fatal("automatic steps lost the actual observation or identity condition")
 	}
 	ref.Target.Identity = "other"
 	if _, err = store.RecordFinding(t.Context(), input); !errors.Is(err, ErrFindingEvidenceIncomplete) {

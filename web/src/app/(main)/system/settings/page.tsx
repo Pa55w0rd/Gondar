@@ -17,6 +17,7 @@ import { CHAT_SEND_MODE_OPTIONS, type ChatSendMode, setChatSendMode, useChatSend
 import type { ProxyCheckResult, Settings } from "@/lib/types";
 
 import { UpdateCard } from "./_components/update-card";
+import { TrafficStorageCard } from "./_components/traffic-storage-card";
 
 export default function SystemSettingsPage() {
   const [trafficCapture, setTrafficCapture] = React.useState(false);
@@ -512,6 +513,8 @@ export default function SystemSettingsPage() {
             />
           </CardContent>
         </Card>
+
+        <div className="mb-4 break-inside-avoid md:mb-6"><TrafficStorageCard /></div>
 
         <Card className="mb-4 break-inside-avoid md:mb-6">
           <CardHeader>

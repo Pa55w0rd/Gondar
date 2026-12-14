@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"gondar/blobstore"
 	"io"
 	"io/fs"
 	"log"
@@ -22,9 +23,19 @@ import (
 )
 
 type Store struct {
-	DB      *db.DB
-	Traffic *traffic.Traffic
-	Dir     string
+	DB           *db.DB
+	Traffic      *traffic.Traffic
+	Dir          string
+	Compress     bool
+	Compression  func() bool
+	StorageDelta func(int64)
+}
+
+func (s *Store) compressionEnabled() bool {
+	if s.Compression != nil {
+		return s.Compression()
+	}
+	return s.Compress
 }
 
 func New(pg *db.DB, tr *traffic.Traffic, dir string) *Store {
@@ -96,20 +107,15 @@ func (s *Store) writeBody(r io.Reader, expectedLength int64, expectedHash string
 	if err != nil {
 		return "", err
 	}
-	if _, err = os.Stat(path); err == nil {
-		if err = verifyFile(path, hash, n); err != nil {
-			return "", err
-		}
-		// Refresh the grace period for a restored but not-yet-committed body.
-		now := time.Now()
-		return hash, os.Chtimes(path, now, now)
-	} else if !os.IsNotExist(err) {
+	installed, err := blobstore.Install(f.Name(), path, hash, n, s.compressionEnabled())
+	if err != nil {
 		return "", err
 	}
-	if err = os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return "", err
+	if installed.Created && s.StorageDelta != nil {
+		s.StorageDelta(installed.Bytes)
 	}
-	if err = os.Rename(f.Name(), path); err != nil {
+	now := time.Now()
+	if err = os.Chtimes(installed.Path, now, now); err != nil {
 		return "", err
 	}
 	return hash, syncDir(filepath.Dir(path))
@@ -150,6 +156,9 @@ func (s *Store) StageFindingsExport(ctx context.Context, findings []*db.DBFindin
 			f.TrafficCount = len(list.Bindings)
 			f.EvidenceVersion = list.Version
 			f.ReportEvidenceVersion = list.ReportVersion
+			if err := db.ProjectFindingDeliveryTx(tx, f); err != nil {
+				return err
+			}
 			for _, b := range list.Bindings {
 				snapshots = append(snapshots, b.Snapshot)
 			}
@@ -313,7 +322,7 @@ func (s *Store) Binding(ctx context.Context, findingID, bindingID int64) (db.Fin
 }
 
 // OpenBody may be called without holding the evidence lock; see Binding.
-func (s *Store) OpenBody(snapshot db.TrafficEvidenceSnapshot, side string) (*os.File, int64, error) {
+func (s *Store) OpenBody(snapshot db.TrafficEvidenceSnapshot, side string) (*blobstore.File, int64, error) {
 	hash, length := snapshot.ReqHash, snapshot.ReqLen
 	if side == "response" {
 		hash, length = snapshot.RespHash, snapshot.RespLen
@@ -324,19 +333,7 @@ func (s *Store) OpenBody(snapshot db.TrafficEvidenceSnapshot, side string) (*os.
 	if err != nil {
 		return nil, 0, err
 	}
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, 0, err
-	}
-	if err = verifyBody(f, hash, length); err != nil {
-		f.Close()
-		return nil, 0, err
-	}
-	if _, err := f.Seek(0, io.SeekStart); err != nil {
-		f.Close()
-		return nil, 0, err
-	}
-	return f, length, nil
+	return blobstore.Open(path, hash, length)
 }
 
 // CopySnapshots is used by both report downloads and portable task archives.
@@ -460,7 +457,7 @@ AND NOT EXISTS(SELECT 1 FROM finding_traffic_bindings b WHERE b.snapshot_id=s.id
 				if entry.IsDir() {
 					return nil
 				}
-				if refs[strings.TrimSuffix(entry.Name(), ".bin")] {
+				if refs[strings.TrimSuffix(strings.TrimSuffix(entry.Name(), ".gz"), ".bin")] {
 					return nil
 				}
 				info, err := entry.Info()
@@ -470,7 +467,13 @@ AND NOT EXISTS(SELECT 1 FROM finding_traffic_bindings b WHERE b.snapshot_id=s.id
 				if now.Sub(info.ModTime()) < 24*time.Hour {
 					return nil
 				}
-				return os.Remove(path)
+				if err := os.Remove(path); err != nil {
+					return err
+				}
+				if s.StorageDelta != nil {
+					s.StorageDelta(-info.Size())
+				}
+				return nil
 			})
 			if err != nil {
 				return err
@@ -491,6 +494,72 @@ func (s *Store) RunGC(ctx context.Context) {
 			if err := s.Collect(ctx, now); err != nil && !errors.Is(err, context.Canceled) {
 				log.Printf("[evidence] cleanup failed: %v", err)
 			}
+			if s.compressionEnabled() {
+				if err := s.CompressRegistered(ctx, 32<<20); err != nil && !errors.Is(err, context.Canceled) {
+					log.Printf("[evidence] 无损压缩失败，原件仍保留: %v", err)
+				}
+			}
 		}
 	}
+}
+
+// CompressRegistered shares the evidence/restore lock. Only the physical
+// representation changes after a verified round trip; IDs, lengths and hashes
+// in the database remain untouched. Large migrations are bounded per pass.
+func (s *Store) CompressRegistered(ctx context.Context, budget int64) error {
+	return s.DB.WithEvidenceTx(ctx, func(tx *sql.Tx) error {
+		rows, e := tx.QueryContext(ctx, `SELECT req_hash,req_len FROM traffic_evidence_snapshots UNION SELECT resp_hash,resp_len FROM traffic_evidence_snapshots`)
+		if e != nil {
+			return e
+		}
+		type body struct {
+			hash string
+			size int64
+		}
+		var bodies []body
+		for rows.Next() {
+			var b body
+			if e = rows.Scan(&b.hash, &b.size); e != nil {
+				rows.Close()
+				return e
+			}
+			bodies = append(bodies, b)
+		}
+		e = rows.Err()
+		rows.Close()
+		if e != nil {
+			return e
+		}
+		for _, b := range bodies {
+			if e = ctx.Err(); e != nil {
+				return e
+			}
+			path, e := hashPath(s.Dir, b.hash)
+			if e != nil {
+				return e
+			}
+			if b.size < 1024 || b.size > budget {
+				continue
+			}
+			st, e := os.Stat(path)
+			if os.IsNotExist(e) {
+				continue
+			}
+			if e != nil {
+				return e
+			}
+			saved, e := blobstore.CompressExisting(path, b.hash, b.size)
+			if e != nil {
+				return e
+			}
+			if saved > 0 && s.StorageDelta != nil {
+				s.StorageDelta(-saved)
+			}
+			budget -= st.Size()
+			if budget <= 0 {
+				break
+			}
+		}
+		return nil
+	})
 }

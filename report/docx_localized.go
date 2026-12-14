@@ -103,12 +103,16 @@ func writeLocalizedFinding(d *Docx, f *db.DBFinding, names map[int64]string, ret
 	}
 	if len(f.TrafficBindings) > 0 {
 		d.H4(l("关联流量证据", "關聯流量證據", "Linked traffic evidence"))
-		d.P(l("以下列出快照元信息和报文头；完整正文见平台下载或Markdown证据包。", "以下列出快照中繼資料和報文標頭；完整正文見平台下載或Markdown證據包。", "Snapshot metadata and headers follow. Full body bytes are available through the application or the Markdown evidence bundle."))
+		d.P(l("以下按已保存原件列出请求和响应；鉴权遮盖或二进制编码会明确标注。", "以下依已儲存原件列出請求與回應；鑑權遮蓋或二進位編碼會明確標註。", "Requests and responses follow from saved originals; credential masking or binary encoding is explicitly marked."))
 		for _, binding := range f.TrafficBindings {
 			d.P(fmt.Sprintf("#%d · %s · %s %s · %d", binding.ID, binding.Role, binding.Snapshot.Method, binding.Snapshot.URL, binding.Snapshot.Status))
 			d.P(binding.Note)
 			d.P(l("快照: ", "快照: ", "Snapshot: ") + binding.Snapshot.ID)
 			d.Code(fmt.Sprintf("SHA-256\nrequest: %s\nrequest bytes: %d\nresponse: %s\nresponse bytes: %d", nz(binding.Snapshot.ReqHash, "(not recorded)"), binding.Snapshot.ReqLen, nz(binding.Snapshot.RespHash, "(not recorded)"), binding.Snapshot.RespLen))
+			if writeCompleteTrafficDocx(d, f, binding, d.locale) {
+				continue
+			}
+			d.P(l("当前材料未载入完整正文，以下仅列报文头。", "目前材料未載入完整正文，以下僅列報文標頭。", "Full bodies were not loaded; only headers follow."))
 			d.Code(binding.Snapshot.ReqHead)
 			d.Code(binding.Snapshot.RespHead)
 		}

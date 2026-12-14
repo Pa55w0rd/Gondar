@@ -51,7 +51,7 @@ func deliveryBindingExists(f *db.DBFinding, id string) bool {
 // Keep a field label beside its first paragraph or image across page breaks.
 func (d *Docx) deliveryLabel(text string) {
 	for _, line := range strings.Split(text, "\n") {
-		fmt.Fprintf(&d.buf, `<w:p><w:pPr><w:keepNext/></w:pPr><w:r><w:t xml:space="preserve">%s</w:t></w:r></w:p>`, esc(line))
+		fmt.Fprintf(&d.buf, `<w:p><w:pPr><w:keepNext/><w:keepLines/></w:pPr><w:r><w:t xml:space="preserve">%s</w:t></w:r></w:p>`, esc(line))
 	}
 }
 

@@ -14,6 +14,7 @@ import (
 
 type FindingDeliveryDetails struct {
 	SchemaVersion int                   `json:"schema_version"`
+	Source        string                `json:"source,omitempty"`
 	EntryPoint    string                `json:"entry_point"`
 	Prerequisites []string              `json:"prerequisites"`
 	Steps         []FindingDeliveryStep `json:"steps"`
@@ -123,7 +124,10 @@ func normalizeFindingDelivery(in *FindingDeliveryDetails) (*FindingDeliveryDetai
 			*target = ids
 		}
 	}
-	if out.EntryPoint == "" && out.Provenance == "" && len(out.Prerequisites) == 0 && len(out.Steps) == 0 {
+	if out.Source != "" && out.Source != "manual" && out.Source != "recorded_evidence" {
+		return nil, fmt.Errorf("交付材料来源无效")
+	}
+	if out.Source == "" && out.EntryPoint == "" && out.Provenance == "" && len(out.Prerequisites) == 0 && len(out.Steps) == 0 {
 		return nil, nil
 	}
 	if out.Prerequisites == nil {
@@ -193,6 +197,16 @@ func findingDeliveryTx(tx *sql.Tx, id int64) (*FindingDelivery, error) {
 	if err != nil {
 		return nil, err
 	}
+	if out.Details == nil || out.Details.Source == "recorded_evidence" {
+		f, err := GetFindingForExportTx(tx, id)
+		if err != nil {
+			return nil, err
+		}
+		if err = ProjectFindingDeliveryTx(tx, f); err != nil {
+			return nil, err
+		}
+		out.Details = f.DeliveryDetails
+	}
 	out.MissingBindingIDs = deliveryMissing(out.Details, traffic.Bindings)
 	out.MissingArtifactIDs, err = deliveryMissingArtifacts(tx, id, out.Details)
 	if err != nil {
@@ -209,6 +223,15 @@ func (d *DB) GetFindingDelivery(ctx context.Context, id int64) (out *FindingDeli
 // SaveFindingDelivery is a manual report-edit transaction. It changes evidence
 // version, but deliberately emits no exploration-progress notification.
 func (d *DB) SaveFindingDelivery(ctx context.Context, id, version int64, input *FindingDeliveryDetails) (out *FindingDelivery, err error) {
+	// An explicit edit (including clearing all fields) takes ownership. Automatic
+	// projections must never overwrite it or re-create a deliberately cleared card.
+	if input == nil {
+		input = &FindingDeliveryDetails{}
+	} else {
+		copy := *input
+		input = &copy
+	}
+	input.Source = "manual"
 	normalized, err := normalizeFindingDelivery(input)
 	if err != nil {
 		return nil, err

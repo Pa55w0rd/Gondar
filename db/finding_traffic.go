@@ -235,9 +235,11 @@ VALUES($1,$2,$3,$4,$5) ON CONFLICT(finding_id,snapshot_id) DO NOTHING`, findingI
 		}
 	}
 	if changed {
-		return bumpEvidenceVersionTx(tx, findingID)
+		if err := bumpEvidenceVersionTx(tx, findingID); err != nil {
+			return err
+		}
 	}
-	return nil
+	return RefreshFindingDeliveryTx(tx, findingID)
 }
 
 func bumpEvidenceVersionTx(tx *sql.Tx, findingID int64) error {
@@ -326,7 +328,10 @@ func (d *DB) EditFindingTraffic(ctx context.Context, findingID, bindingID, versi
 				return ErrEvidenceNotFound
 			}
 		}
-		return bumpEvidenceVersionTx(tx, findingID)
+		if err := bumpEvidenceVersionTx(tx, findingID); err != nil {
+			return err
+		}
+		return RefreshFindingDeliveryTx(tx, findingID)
 	})
 }
 
@@ -577,5 +582,5 @@ func (s *ExplorationStore) PopulateFindingTrafficIDs(nodes []*Node) error {
 }
 
 func (d *DB) SetFindingReportVersionByNodeID(ctx context.Context, nodeID int64, report string, version *int64) (n int64, err error) {
-	return d.SetFindingReportWithSourceByNodeID(ctx,nodeID,report,version,nil)
+	return d.SetFindingReportWithSourceByNodeID(ctx, nodeID, report, version, nil)
 }

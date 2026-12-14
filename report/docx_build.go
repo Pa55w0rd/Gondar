@@ -396,8 +396,8 @@ func writeFindingReviewDocx(d *Docx, f *db.DBFinding) {
 }
 
 // writeTrafficEvidenceDocx 流量证据小节（A10）：md 导出（report/findings.go）已有
-// 此逻辑，这里在 Word 侧同构呈现——绑定元信息 + 请求/响应头代码块。报文正文
-// 体积大且含二进制形态，交付件保留头部与快照元信息（正文走 md 导出的附件文件）。
+// 此逻辑，这里优先输出已校验的完整正文；二进制编码及鉴权遮盖明确标注。
+// 未载入正文的纯渲染调用保留头部和缺口说明，不冒充完整报文交付。
 func writeTrafficEvidenceDocx(d *Docx, f *db.DBFinding) {
 	if len(f.TrafficBindings) == 0 {
 		return
@@ -409,11 +409,15 @@ func writeTrafficEvidenceDocx(d *Docx, f *db.DBFinding) {
 		d.P("⚠ 证据已变更，详细报告待更新。")
 	}
 	for i, b := range f.TrafficBindings {
-		d.P(fmt.Sprintf("%d. 证据 #%d · %s — %s %s · 状态码 %d",
+		d.deliveryLabel(fmt.Sprintf("%d. 证据 #%d · %s — %s %s · 状态码 %d",
 			i+1, b.ID, trafficRoleCN(b.Role), nz(b.Snapshot.Method, "GET"), b.Snapshot.URL, b.Snapshot.Status))
 		if n := strings.TrimSpace(b.Note); n != "" {
 			d.PRich("   说明:" + n)
 		}
+		if writeCompleteTrafficDocx(d, f, b, LocaleZhCN) {
+			continue
+		}
+		d.P("当前材料未载入完整正文，以下仅列报文头；不能作为完整报文交付。")
 		if h := strings.TrimSpace(b.Snapshot.ReqHead); h != "" {
 			d.P("请求头:")
 			d.Code(h)

@@ -60,13 +60,13 @@ function fmtTime(ts: string) {
   });
 }
 
-function fmtBytes(n: number) {
+function fmtBytes(n: number, base = 1024) {
   if (n <= 0) return "0 B";
   // GB matters for the reclaimed-space figure a full purge reports; a capture-heavy
   // instance can hand back several.
   const units = ["B", "KB", "MB", "GB"];
-  const i = Math.min(Math.floor(Math.log(n) / Math.log(1024)), units.length - 1);
-  const v = n / 1024 ** i;
+  const i = Math.min(Math.floor(Math.log(n) / Math.log(base)), units.length - 1);
+  const v = n / base ** i;
   return `${i === 0 ? v : v.toFixed(1)} ${units[i]}`;
 }
 
@@ -371,13 +371,13 @@ export default function TrafficPage() {
           <span
             className={cn(
               "inline-flex shrink-0 items-center gap-1.5 rounded-md border px-2 py-0.5 font-medium text-xs",
-              traffic?.enabled
+              traffic?.enabled && !traffic.storage?.paused
                 ? "border-emerald-500/20 bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
                 : "border-transparent bg-muted text-muted-foreground",
             )}
           >
             <RadioTowerIcon className="size-3.5" />
-            {traffic?.enabled ? "录制中" : "已停用"}
+            {traffic?.enabled ? traffic.storage?.paused ? "存储保护 · 录制暂停" : "录制中" : "已停用"}
           </span>
           {traffic?.proxy && <span className="font-mono text-muted-foreground text-xs">{traffic.proxy}</span>}
           <span className="text-muted-foreground text-xs">
@@ -387,6 +387,16 @@ export default function TrafficPage() {
       </div>
 
       {/* Toolbar */}
+      {traffic?.storage?.managed && (
+        <div role={traffic.storage.warning || traffic.storage.paused ? "alert" : "status"} className={cn("rounded border px-3 py-2 text-sm", traffic.storage.warning || traffic.storage.paused ? "border-amber-500/40 bg-amber-500/10" : "border-border bg-muted/30")}>
+          存储 {fmtBytes(traffic.storage.used_bytes, 1000)} / {fmtBytes(traffic.storage.policy.max_bytes, 1000)}，保护 {traffic.storage.protected_exchanges} 条流量、{traffic.storage.protected_tasks} 项任务。
+          {` 运行环境可见的可用空间 ${fmtBytes(traffic.storage.free_bytes, 1000)}。`}
+          {traffic.storage.paused ? " 新增录制已暂停，已有证据保留；后续流量可能没有录制原件。" : traffic.storage.warning ? " 容量已达到告警阈值，后台仅清理符合条件的未引用流量。" : " 普通未引用流量按保留天数与容量清理。"}
+          {traffic.storage.dropped_storage > 0 && ` 本次启动后因存储保护跳过 ${traffic.storage.dropped_storage} 条。`}
+          {traffic.storage.error && <span className="block">保护检查说明：{traffic.storage.error}</span>}
+          <a href="/system/settings" className="ml-2 underline">配置存储策略</a>
+        </div>
+      )}
       {traffic?.capture_stats &&
         traffic.capture_stats.dropped_pressure +
           traffic.capture_stats.failed +

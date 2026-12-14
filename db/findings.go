@@ -21,8 +21,9 @@ type DBFinding struct {
 	ReportSource          *FindingReportSource
 	ReportReview          *FindingReportReview
 	ReportReviewStale     bool
-	TrafficBindings       []FindingTrafficBinding // populated only for export
-	DeliveryDetails       *FindingDeliveryDetails // populated only for detail/export
+	TrafficBindings       []FindingTrafficBinding       // populated only for export
+	DeliveryDetails       *FindingDeliveryDetails       // populated only for detail/export
+	ReportBodies          map[int64]FindingReportBodies `json:"-"` // transient, verified originals; never persisted or sent to a model
 
 	ID              int64
 	TaskID          *int64
@@ -38,6 +39,11 @@ type DBFinding struct {
 	Report          string // 详细报告(Markdown);仅 GetFinding 填充,列表查询不带
 	CreatedAt       time.Time
 	TaskDescription string // populated via LEFT JOIN on tasks
+}
+
+type FindingReportBodies struct {
+	Request  []byte
+	Response []byte
 }
 
 // Finding triage states (findings.status).

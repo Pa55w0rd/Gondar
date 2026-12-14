@@ -150,7 +150,7 @@ export function FindingDeliveryPanel({
       <CardHeader className="flex flex-row items-start justify-between gap-2">
         <div>
           <CardTitle>证据驱动的交付</CardTitle>
-          <CardDescription>整理已有验证条件、实际观察和证据引用；原始报文保存在流量证据中。</CardDescription>
+          <CardDescription>登记发现、绑定证据时自动保存步骤；历史材料可自动整理查看，人工版本保留，报告按已绑定原件读取完整报文。</CardDescription>
         </div>
         <Button size="sm" variant="outline" onClick={toggle} disabled={!!draft}>
           {open ? "收起" : "查看材料"}
@@ -174,6 +174,7 @@ export function FindingDeliveryPanel({
               <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
                 <span className="text-muted-foreground">
                   依据当前证据版本 {data.version}
+                  {details?.source === "recorded_evidence" ? " · 已从保存记录自动整理" : ""}
                   {readOnly ? " · 来源任务材料，只读" : ""}
                 </span>
                 {!draft && (

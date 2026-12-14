@@ -160,6 +160,10 @@ func (s *Server) findingsWordExport(w http.ResponseWriter, r *http.Request, filt
 		evidenceError(w, err)
 		return
 	}
+	if err = s.evidenceStore().LoadReportBodies(r.Context(), fs); err != nil {
+		evidenceError(w, err)
+		return
+	}
 	now := time.Now()
 	dest := filepath.Join(stage, "reports.zip")
 	err = writeWordBundle(r.Context(), dest, fs, func(f *db.DBFinding, out io.Writer) error {

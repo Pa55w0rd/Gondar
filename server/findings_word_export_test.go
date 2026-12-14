@@ -180,7 +180,7 @@ func TestWordBundleHTTPRangeAndEvidenceMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(bound.Bindings) != 1 || !bytes.Contains(data, []byte("关联流量证据")) || !bytes.Contains(data, []byte("请求头:")) {
+	if len(bound.Bindings) != 1 || !bytes.Contains(data, []byte("关联流量证据")) || !bytes.Contains(data, []byte("完整请求")) || !bytes.Contains(data, []byte("完整响应")) || !bytes.Contains(data, []byte("controlled immutable evidence")) {
 		t.Fatal("Word report omitted the staged traffic metadata")
 	}
 }

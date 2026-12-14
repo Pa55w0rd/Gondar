@@ -315,6 +315,7 @@ func findingTrafficMarkdown(f *db.DBFinding, attachments bool) string {
 		if attachments {
 			fmt.Fprintf(&out, "   [请求报文](evidence/%d/%d/request.http) · [响应报文](evidence/%d/%d/response.http)\n", f.ID, b.ID, f.ID, b.ID)
 		}
+		writeCompleteTrafficMarkdown(&out, f, b)
 	}
 	out.WriteString("\n")
 	return out.String()
