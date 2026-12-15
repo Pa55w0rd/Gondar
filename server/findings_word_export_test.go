@@ -10,6 +10,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -129,6 +132,71 @@ func TestWordBundleCancellationAndSizeLimits(t *testing.T) {
 				t.Fatalf("partial remains: %v", e)
 			}
 		})
+	}
+}
+
+func TestWordFilteredExportIncludesTheFirstPage(t *testing.T) {
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		t.Skipf("postgres unavailable (%v) — skipping", err)
+	}
+	defer m.Close()
+
+	marker := fmt.Sprintf("__word_filtered_export_%d__", time.Now().UnixNano())
+	var assetID int64
+	if err := m.pg.QueryRow(`INSERT INTO assets(type,domain,root_domain)
+VALUES ('root_domain',$1,$1) RETURNING id`, marker+".invalid").Scan(&assetID); err != nil {
+		t.Fatal(err)
+	}
+	defer m.pg.Exec(`DELETE FROM assets WHERE id=$1`, assetID) //nolint:errcheck
+	findingID, err := m.pg.AddFinding(0, 0, marker, "filtered Word export", db.SeverityHigh,
+		"saved summary", "saved evidence", "test", []int64{assetID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.pg.DeleteFinding(findingID) //nolint:errcheck
+
+	s := &Server{m: m}
+	request := httptest.NewRequest(http.MethodGet,
+		"/api/exploration/findings/export?format=docx-zip&scope=filtered&asset_scope="+
+			url.QueryEscape(fmt.Sprintf("a:%d", assetID)), nil)
+	recorder := httptest.NewRecorder()
+	s.findingsExport(recorder, request)
+	if recorder.Code != http.StatusOK || recorder.Header().Get("Content-Type") != "application/zip" {
+		t.Fatalf("filtered Word export status=%d type=%q body=%s", recorder.Code,
+			recorder.Header().Get("Content-Type"), recorder.Body.String())
+	}
+	outer, err := zip.NewReader(bytes.NewReader(recorder.Body.Bytes()), int64(recorder.Body.Len()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(outer.File) != 2 {
+		t.Fatalf("filtered Word export entries=%d, want report plus manifest", len(outer.File))
+	}
+	var manifest struct {
+		Members []struct {
+			FindingID string `json:"source_finding_id"`
+		} `json:"members"`
+	}
+	for _, entry := range outer.File {
+		if entry.Name != "manifest.json" {
+			continue
+		}
+		reader, err := entry.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(reader)
+		reader.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(body, &manifest); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(manifest.Members) != 1 || manifest.Members[0].FindingID != fmt.Sprint(findingID) {
+		t.Fatalf("filtered Word manifest=%+v, want finding %d", manifest.Members, findingID)
 	}
 }
 

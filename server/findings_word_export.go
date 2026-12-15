@@ -120,7 +120,11 @@ func (s *Server) findingsWordExport(w http.ResponseWriter, r *http.Request, filt
 		return
 	}
 	if scope != "selected" {
-		page, total, err := s.m.pg.ListFindingsPage(filter, maxWordFindings+1, 0)
+		// ListFindingsPage takes page before page size.  The export needs the
+		// first page with one extra slot so the 100-report limit is enforced;
+		// passing these two values in the opposite order silently produced an
+		// HTTP 200 archive with an empty manifest for every filtered export.
+		page, total, err := s.m.pg.ListFindingsPage(filter, 1, maxWordFindings+1)
 		if err != nil {
 			writeErr(w, 500, "查询导出范围失败")
 			return
