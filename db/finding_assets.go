@@ -438,6 +438,25 @@ func (d *DB) assembleFindingAssetNodes(byID map[int64]*assetRow) (map[string]*Fi
 	ipByAddr := map[string]string{}
 	svcByHost := map[string]string{}
 	svcByHostPort := map[string]string{}
+	// Multiple discovery passes can create duplicate service rows for the same
+	// host/port. Map iteration order is deliberately random, so always keep the
+	// smallest asset id as the parent candidate; otherwise subtree counts and
+	// asset-scoped exports can change between identical requests.
+	preferStable := func(index map[string]string, label string, id int64) {
+		if label == "" || id <= 0 {
+			return
+		}
+		candidate := assetKey(id)
+		current, ok := index[label]
+		if !ok || current == "" {
+			index[label] = candidate
+			return
+		}
+		currentID, err := strconv.ParseInt(strings.TrimPrefix(current, "a:"), 10, 64)
+		if err != nil || currentID <= 0 || id < currentID {
+			index[label] = candidate
+		}
+	}
 
 	for _, a := range byID {
 		key := assetKey(a.id)
@@ -448,20 +467,20 @@ func (d *DB) assembleFindingAssetNodes(byID map[int64]*assetRow) (map[string]*Fi
 		switch a.kind {
 		case "root_domain":
 			if a.domain != "" {
-				rootByDomain[a.domain] = key
+				preferStable(rootByDomain, a.domain, a.id)
 			}
 		case "subdomain":
 			if a.domain != "" {
-				subByDomain[a.domain] = key
+				preferStable(subByDomain, a.domain, a.id)
 			}
 		case "ip":
 			if a.ip != "" {
-				ipByAddr[a.ip] = key
+				preferStable(ipByAddr, a.ip, a.id)
 			}
 		case "service":
 			if host, port := a.hostPort(); host != "" {
-				svcByHost[host] = key
-				svcByHostPort[host+"|"+strconv.Itoa(port)] = key
+				preferStable(svcByHost, host, a.id)
+				preferStable(svcByHostPort, host+"|"+strconv.Itoa(port), a.id)
 			}
 		}
 	}

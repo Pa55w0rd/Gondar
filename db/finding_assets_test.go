@@ -43,6 +43,34 @@ func nodeByKey(tree *FindingAssetTree, key string) *FindingAssetNode {
 	return nil
 }
 
+func TestAssembleFindingAssetNodesStableDuplicateServiceParent(t *testing.T) {
+	d := &DB{}
+	byID := map[int64]*assetRow{
+		909: {
+			id: 909, kind: "service", domain: "login.ciwork.cn", rootDomain: "ciwork.cn",
+			url: "https://login.ciwork.cn", port: 443,
+		},
+		11689: {
+			id: 11689, kind: "service", domain: "login.ciwork.cn", rootDomain: "ciwork.cn",
+			url: "https://login.ciwork.cn/oidc/auth", port: 443,
+		},
+		13484: {
+			id: 13484, kind: "endpoint", domain: "login.ciwork.cn", rootDomain: "ciwork.cn",
+			url: "https://login.ciwork.cn/api/v2/saml-idp/example/init", port: 443,
+		},
+	}
+
+	for i := 0; i < 20; i++ {
+		nodes, parents := d.assembleFindingAssetNodes(byID)
+		if got, want := parents[assetKey(13484)], assetKey(909); got != want {
+			t.Fatalf("duplicate service parent changed on iteration %d: got %s want %s", i, got, want)
+		}
+		if nodes[assetKey(13484)].Parent != assetKey(909) {
+			t.Fatalf("endpoint node parent changed on iteration %d: got %s", i, nodes[assetKey(13484)].Parent)
+		}
+	}
+}
+
 // TestBuildFindingAssetTree covers the whole shape of the「按资产」tree: the
 // root→subdomain→service→endpoint chain gets rebuilt from a finding that only
 // points at the leaf, ancestors aggregate their subtree, assets without any
