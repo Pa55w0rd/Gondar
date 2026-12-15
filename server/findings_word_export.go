@@ -164,14 +164,13 @@ func (s *Server) findingsWordExport(w http.ResponseWriter, r *http.Request, filt
 		evidenceError(w, err)
 		return
 	}
+	if !s.loadFindingObservations(w, r, fs) {
+		return
+	}
 	now := time.Now()
 	dest := filepath.Join(stage, "reports.zip")
 	err = writeWordBundle(r.Context(), dest, fs, func(f *db.DBFinding, out io.Writer) error {
-		doc, err := s.findingWordDocument(f, now, locale)
-		if err != nil {
-			return err
-		}
-		return doc.Encode(out)
+		return s.findingWordDocument(f, now, locale).Encode(out)
 	})
 	if err != nil {
 		writeErr(w, 500, err.Error())

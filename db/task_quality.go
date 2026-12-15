@@ -77,8 +77,8 @@ const taskQualityGoalProofSQL = provenGoalSQL + ` AND EXISTS (
 const taskQualityFindingsSQL = `WITH source AS MATERIALIZED (
  SELECT f.id,
  f.status IN ('false_positive','ignored','duplicate','risk_accepted') AS excluded,
- btrim(f.report,E' \t\n\r')='' AS missing_report,
- f.report_evidence_version<>f.evidence_version AS stale_report,
+ ` + findingReportDraftSQL + ` AS missing_report,
+ NOT ` + findingReportDraftSQL + ` AND f.report_evidence_version<>f.evidence_version AS stale_report,
  btrim(f.evidence,E' \t\n\r')='' AND NOT EXISTS (
   SELECT 1 FROM finding_traffic_bindings binding WHERE binding.finding_id=f.id)
  AND NOT EXISTS (SELECT 1 FROM task_artifacts artifact

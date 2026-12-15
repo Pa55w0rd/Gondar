@@ -90,15 +90,13 @@ func TestBuildTaskDocxAndFindingDocx(t *testing.T) {
 		Worker: "work#1", AssetIDs: []int64{5, 2}, CreatedAt: time.Now(),
 		Report:       "## 复现步骤\n1. 打开 /admin\n```\ncurl -i http://x/admin\n```\n### 影响\n全量接管",
 		ReportReview: &db.FindingReportReview{State: db.ReportReviewConflicting, Reason: "合成材料记录冲突。"},
+		Observations: []db.FindingObservation{{ID: 7, Verdict: "reproduced", RecordedAt: time.Unix(1, 0)}},
 	}
 	in := TaskDocxInput{
 		Title: "T", Goal: "G", GeneratedAt: time.Now(),
-		AssetCounts: map[string]int{"ip": 3},
-		Findings:    []*db.DBFinding{f},
-		AssetNames:  map[int64]string{5: "10.0.0.5", 2: "admin.example.com"},
-		Retests: map[int64][]*db.FindingRetest{
-			42: {{FindingID: 42, Verdict: "reproduced", Summary: "PoC 复现成功", CreatedAt: time.Now()}},
-		},
+		AssetCounts:    map[string]int{"ip": 3},
+		Findings:       []*db.DBFinding{f},
+		AssetNames:     map[int64]string{5: "10.0.0.5", 2: "admin.example.com"},
 		Customer:       "示例客户",
 		AppendixAssets: map[string][]string{"ip": {"10.0.0.5", "10.0.0.6"}},
 	}
@@ -126,8 +124,8 @@ func TestBuildTaskDocxAndFindingDocx(t *testing.T) {
 	}
 	for _, frag := range []string{
 		"影响资产:10.0.0.5, admin.example.com", // A8 可读名
-		"最近复测:已复现",                         // A9 复测小节
-		"<w:color w:val=\"C00000\"/>",      // A2 critical 标题着色
+		"证据与观察", "历史复测 #7", "当时仍可复现",
+		"<w:color w:val=\"C00000\"/>", // A2 critical 标题着色
 		"已有证据复核", "证据冲突", "合成材料记录冲突。",
 	} {
 		if !strings.Contains(doc, frag) {

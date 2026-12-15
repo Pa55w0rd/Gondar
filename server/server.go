@@ -2284,6 +2284,11 @@ func (s *Server) getFinding(w http.ResponseWriter, r *http.Request) {
 		dto.SourceTaskID = sourceTaskID
 		dto.Inherited = inherited
 	}
+	if !s.loadFindingObservations(w, r, []*db.DBFinding{f}) {
+		return
+	}
+	dto.Observations = f.Observations
+	dto.RemediationDraft = report.RemediationDraft(f, report.LocaleZhCN)
 	writeJSON(w, 200, dto)
 }
 
@@ -2350,6 +2355,9 @@ func (s *Server) findingsExport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if format == "md-single" || format == "md-zip" {
+		if !s.loadFindingObservations(w, r, fs) {
+			return
+		}
 		if err = s.evidenceStore().LoadReportBodies(r.Context(), fs); err != nil {
 			evidenceError(w, err)
 			return
@@ -4313,6 +4321,9 @@ func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
 	}
 	if err = s.evidenceStore().LoadReportBodies(r.Context(), deliveries); err != nil {
 		evidenceError(w, err)
+		return
+	}
+	if !s.loadFindingObservations(w, r, deliveries) {
 		return
 	}
 	taskID, _ := strconv.ParseInt(t.ID, 10, 64)

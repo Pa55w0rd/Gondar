@@ -150,6 +150,20 @@ func TestWordBundleHTTPRangeAndEvidenceMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err = s.m.pg.Exec(`INSERT INTO finding_retests(finding_id, status, verdict, snapshot, summary, evidence, finished_at)
+		VALUES ($1, 'completed', 'fixed', '{}', 'historical prose remains in the source', 'fixture evidence', now())`, finding.FindingID); err != nil {
+		t.Fatal(err)
+	}
+	detail := request("GET", "/api/exploration/findings/"+id, "")
+	if detail.Code != 200 || !bytes.Contains(detail.Body.Bytes(), []byte(`"verdict":"fixed"`)) ||
+		!bytes.Contains(detail.Body.Bytes(), []byte(`"remediation_draft"`)) ||
+		bytes.Contains(detail.Body.Bytes(), []byte("historical prose remains in the source")) {
+		t.Fatalf("finding detail did not return the draft and minimal observation metadata: %d", detail.Code)
+	}
+	md := request("GET", "/api/exploration/findings/export?format=md-single&scope=selected&ids="+id, "")
+	if md.Code != 200 || !strings.Contains(md.Body.String(), "证据与观察") || !strings.Contains(md.Body.String(), "当时判定已修复") {
+		t.Fatalf("Markdown export omitted the historical observation: %d", md.Code)
+	}
 	w := request("GET", base+id, "")
 	if w.Code != 200 || w.Header().Get("Content-Type") != "application/zip" {
 		t.Fatalf("valid export: %d %s", w.Code, w.Body)
@@ -182,5 +196,9 @@ func TestWordBundleHTTPRangeAndEvidenceMetadata(t *testing.T) {
 	}
 	if len(bound.Bindings) != 1 || !bytes.Contains(data, []byte("关联流量证据")) || !bytes.Contains(data, []byte("完整请求")) || !bytes.Contains(data, []byte("完整响应")) || !bytes.Contains(data, []byte("controlled immutable evidence")) {
 		t.Fatal("Word report omitted the staged traffic metadata")
+	}
+	if !bytes.Contains(data, []byte("证据与观察")) || !bytes.Contains(data, []byte("当时判定已修复")) ||
+		bytes.Contains(data, []byte("复测记录")) || bytes.Contains(data, []byte("historical prose remains in the source")) {
+		t.Fatal("Word report did not embed the observation under evidence using only the report-facing metadata")
 	}
 }

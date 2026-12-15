@@ -539,6 +539,13 @@ export interface FindingAsset {
 }
 
 export interface Finding {
+  remediation_draft?: string;
+  observations?: {
+    id: string;
+    verdict: "reproduced" | "fixed" | "inconclusive";
+    recorded_at: string;
+    has_evidence: boolean;
+  }[];
   delivery_details?: FindingDeliveryDetails;
   report_source?: FindingReportSource;
   report_review?: {

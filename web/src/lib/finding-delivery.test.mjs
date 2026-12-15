@@ -22,6 +22,20 @@ function finding(overrides = {}) {
   };
 }
 
+test("remediation draft shows historical verdicts with evidence and leaves the report gap open", () => {
+  const f = finding({
+    report: "仅用于测试的历史占位",
+    report_evidence_version: 2,
+    remediation_draft: "根据已有材料整理的整改草稿",
+    observations: [{ id: "52", verdict: "reproduced", recorded_at: "2026-12-08T03:00:00Z", has_evidence: true }],
+  });
+  const text = findingDeliveryMarkdown(f);
+  assert.match(text, /## 证据与观察[\s\S]*历史复测 #52.*当时仍可复现.*证据详见原记录/);
+  assert.match(text, /报告依据版本 未绑定/);
+  assert.match(text, /详细结论与整改措施待审阅补全/);
+  assert.doesNotMatch(text, /历史占位|## 复测记录/);
+});
+
 test("structured delivery copy retains complete conditions and masks only the copied excerpts", () => {
   const material = { schema_version:1, entry_point:"既有入口", prerequisites:["原身份与环境", "完整输入与判断条件"], provenance:"人工核对；未新增测试", steps:[{title:"原步骤", description:"原过程", expected:"完整预期条件", observation:"已有实际观察", proves:"已存支持范围", request:"Authorization: Bearer fixture-private-step\r\n\r\n````", response:"原响应", binding_ids:["42"],artifact_ids:["7"]}] };
   const copied = findingDeliveryMarkdown(finding({ delivery_details:material }));
@@ -157,7 +171,7 @@ test("truncated JSON header values are masked without consuming the next line or
   const copy = findingDeliveryMarkdown(findingWithTruncatedHeaders);
   assert.doesNotMatch(copy, /fixture-truncated/);
   assert.match(copy, /保留后续说明/);
-  assert.match(copy, /## 证据原文/);
+  assert.match(copy, /## 证据与观察/);
   assert.match(copy, /## 已有证据复核/);
   assert.match(findingWithTruncatedHeaders.report, /fixture-truncated-auth/);
 });

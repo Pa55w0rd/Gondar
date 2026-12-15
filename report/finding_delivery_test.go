@@ -62,7 +62,7 @@ func findingDeliveryDocXML(t *testing.T, doc *Docx) string {
 func TestFindingDeliveryMissingReportDoesNotClaimBoundVersion(t *testing.T) {
 	f := &db.DBFinding{ID: 1, EvidenceVersion: 0, ReportEvidenceVersion: 0}
 	body := SingleFindingMarkdown(f, time.Unix(0, 0))
-	if !strings.Contains(body, "报告依据版本:未绑定") || !strings.Contains(body, "尚无详细报告") {
+	if !strings.Contains(body, "报告依据版本:未绑定") || !strings.Contains(body, "整改报告草稿") {
 		t.Fatal("empty legacy report claimed a version or complete delivery")
 	}
 	if f.Report != "" {
@@ -110,7 +110,7 @@ func TestTaskMarkdownDeliveryStates(t *testing.T) {
 		wantBasis string
 		wantState string
 	}{
-		{name: "missing", report: " \t", wantBasis: "未绑定", wantState: "尚无详细报告"},
+		{name: "missing", report: " \t", wantBasis: "未绑定", wantState: "已有整改草稿"},
 		{name: "unbound", report: "合成旧报告", current: 2, basis: -1, wantBasis: "未绑定", wantState: "未绑定证据版本"},
 		{name: "stale", report: "合成报告", current: 2, basis: 1, wantBasis: "1", wantState: "证据已更新"},
 		{name: "bound zero", report: "合成报告", current: 0, basis: 0, wantBasis: "0", wantState: "详细报告已交付"},

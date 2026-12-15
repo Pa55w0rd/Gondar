@@ -18,6 +18,7 @@ import {
 
 import { Button } from "@/components/ui/button";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import type { FindingAssetKind, FindingAssetNode } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -147,11 +148,13 @@ export function assetPathOf(nodes: FindingAssetNode[], key: string | null): (Fin
 
 // filterTree 按关键词过滤:命中的节点保留,并保留其整条祖先链(祖先自身可以不命中)。
 // 命中节点的子孙一并保留,便于继续下钻。
-function filterTree(nodes: TreeNode[], keyword: string): TreeNode[] {
-  const kw = keyword.trim().toLowerCase();
-  if (!kw) return nodes;
+function filterTree(nodes: TreeNode[], keyword: string, kind: "all" | "domain" | FindingAssetKind): TreeNode[] {
+  const kw = stripBrackets(keyword.trim().toLowerCase()).replace(/\.$/, "");
+  if (!kw && kind === "all") return nodes;
   const walk = (node: TreeNode): TreeNode | null => {
-    const hit = node.label.toLowerCase().includes(kw);
+    const kindMatches = kind === "all" || kind === node.kind ||
+      (kind === "domain" && (node.kind === "root_domain" || node.kind === "subdomain"));
+    const hit = kindMatches && node.label.toLowerCase().includes(kw);
     if (hit) return node;
     const children = node.children.map(walk).filter((c): c is TreeNode => c !== null);
     if (children.length === 0) return null;
@@ -193,15 +196,16 @@ export function AssetTree({
   onRefresh,
 }: AssetTreeProps) {
   const [keyword, setKeyword] = React.useState("");
+  const [kind, setKind] = React.useState<"all" | "domain" | FindingAssetKind>("all");
   const [expanded, setExpanded] = React.useState<Set<string>>(() => new Set());
   // 记住用户手动折叠过的节点,免得「默认展开顶层」在每次刷新后又把它们撑开。
   const [collapsed, setCollapsed] = React.useState<Set<string>>(() => new Set());
 
   const roots = React.useMemo(() => buildAssetTree(nodes), [nodes]);
-  const visible = React.useMemo(() => filterTree(roots, keyword), [roots, keyword]);
+  const visible = React.useMemo(() => filterTree(roots, keyword, kind), [roots, keyword, kind]);
 
   // 搜索时把匹配到的分支全部展开,否则命中项藏在折叠节点里等于没搜。
-  const searching = keyword.trim() !== "";
+  const searching = keyword.trim() !== "" || kind !== "all";
   const searchKeys = React.useMemo(() => (searching ? collectKeys(visible) : null), [searching, visible]);
 
   const isExpanded = React.useCallback(
@@ -264,7 +268,7 @@ export function AssetTree({
             type="search"
             value={keyword}
             onChange={(event) => setKeyword(event.target.value)}
-            placeholder="过滤资产"
+            placeholder="筛选域名、IP、应用或接口"
             aria-label="过滤资产"
           />
           <InputGroupAddon>
@@ -285,6 +289,20 @@ export function AssetTree({
           </Button>
         )}
       </div>
+
+      <Select value={kind} onValueChange={(value) => setKind(value as typeof kind)}>
+        <SelectTrigger size="sm" className="w-full" aria-label="资产类型">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value="all">全部类型</SelectItem>
+          <SelectItem value="domain">域名</SelectItem>
+          <SelectItem value="ip">IP</SelectItem>
+          <SelectItem value="app">应用</SelectItem>
+          <SelectItem value="service">服务</SelectItem>
+          <SelectItem value="endpoint">接口</SelectItem>
+        </SelectContent>
+      </Select>
 
       <button
         type="button"

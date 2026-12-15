@@ -11,6 +11,7 @@ import {
   findingDeliveryGaps,
   findingDeliveryMarkdown,
   findingDeliveryTitle,
+  findingObservationLine,
   findingReportVersionLabel,
   findingReviewLabel,
   findingVersionLabel,
@@ -90,11 +91,13 @@ export function FindingDeliveryReport({ finding }: { finding: Finding }) {
       </Card>
       <Card>
         <CardHeader>
-          <CardTitle className="text-sm">已有详细报告</CardTitle>
+          <CardTitle className="text-sm">{finding.remediation_draft ? "整改报告草稿" : "已有详细报告"}</CardTitle>
         </CardHeader>
         <CardContent className="space-y-4">
-          <FindingReportSource source={finding.report_source} />
-          {finding.report?.trim() ? (
+          {!finding.remediation_draft && <FindingReportSource source={finding.report_source} />}
+          {finding.remediation_draft ? (
+            <Markdown text={finding.remediation_draft} suppressImages />
+          ) : finding.report?.trim() ? (
             <Markdown text={finding.report} suppressImages />
           ) : (
             <p className="text-muted-foreground text-sm">尚无详细报告，测试前提、过程和整改建议待补充。</p>
@@ -103,13 +106,18 @@ export function FindingDeliveryReport({ finding }: { finding: Finding }) {
       </Card>
       <Card>
         <CardHeader>
-          <CardTitle className="text-sm">关键证据原文</CardTitle>
+          <CardTitle className="text-sm">证据与观察</CardTitle>
         </CardHeader>
-        <CardContent>
+        <CardContent className="space-y-3">
           {finding.evidence.trim() ? (
             <EvidenceView text={finding.evidence} />
           ) : (
             <p className="text-muted-foreground text-sm">尚无登记证据正文。</p>
+          )}
+          {!!finding.observations?.length && (
+            <ul className="space-y-1 text-sm">
+              {finding.observations.map((item) => <li key={item.id}>{findingObservationLine(item)}</li>)}
+            </ul>
           )}
         </CardContent>
       </Card>

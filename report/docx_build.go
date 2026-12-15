@@ -27,8 +27,6 @@ type TaskDocxInput struct {
 	Findings      []*db.DBFinding
 	// AssetNames 资产 id → 可读名（域名/IP/URL）。nil/缺项回退 "id:N"（A8）。
 	AssetNames map[int64]string
-	// Retests finding id → 复测记录（最新在前）。报告带「复测记录」小节（A9）。
-	Retests map[int64][]*db.FindingRetest
 	// Customer 委托方（企业名，逗号连接；空 = 封面省略该行）。A12
 	Customer string
 	// TestWindow 测试窗口描述（如「2026-10-29 ~ 2026-10-31」；空 = 只给生成时间）。A12
@@ -174,7 +172,7 @@ func BuildTaskDocx(in TaskDocxInput) *Docx {
 	d.H2("方法论")
 	d.P("本报告由 Gondar 根据任务范围、已登记发现、报告正文和关联证据汇编。" +
 		"实际测试步骤、工具执行和验证范围以每条发现的材料与回执为依据。" +
-		"已有证据复核与复测分别展示，缺失或冲突的材料按对应状态说明。")
+		"证据与观察保留历史复测结论，缺失或冲突的材料按对应状态说明。")
 	d.P("严重度沿用发现登记值。CVSS 评分与向量以原报告明确记载的内容为准，未登记时保持缺省。修复优先级建议见第四章。")
 	d.PageBreak()
 
@@ -202,18 +200,21 @@ func BuildTaskDocx(in TaskDocxInput) *Docx {
 				d.H4("摘要")
 				d.P(f.Summary)
 			}
-			if body := strings.TrimSpace(f.Report); body != "" {
+			if draft := RemediationDraft(f, LocaleZhCN); draft != "" {
+				d.H4("整改报告草稿")
+				writeMarkdownish(d, draft)
+			} else {
 				d.H4("详细报告")
-				writeMarkdownish(d, body)
+				writeMarkdownish(d, f.Report)
 			}
+			d.H4("证据与观察")
 			if ev := strings.TrimSpace(f.Evidence); ev != "" {
-				d.H4("证据 / PoC")
 				d.Code(ev)
 			}
+			writeFindingObservationsDocx(d, f)
 			writeFindingReviewDocx(d, f)
 			writeDeliveryDetailsDocx(d, f, LocaleZhCN)
 			writeTrafficEvidenceDocx(d, f)
-			writeRetestDocx(d, f, in.Retests)
 			d.P("")
 		}
 	}
@@ -338,38 +339,6 @@ func assetNames(ids []int64, names map[int64]string) string {
 	return strings.Join(parts, ", ")
 }
 
-// retestVerdictCN 复测结论中文（A9）。
-func retestVerdictCN(v string) string {
-	switch strings.ToLower(strings.TrimSpace(v)) {
-	case "reproduced":
-		return "已复现"
-	case "fixed":
-		return "已修复"
-	case "inconclusive":
-		return "无法定论"
-	default:
-		return nz(v, "-")
-	}
-}
-
-// writeRetestDocx 复测记录小节（A9）：最新一次结论在前，历史条数附注。
-func writeRetestDocx(d *Docx, f *db.DBFinding, retests map[int64][]*db.FindingRetest) {
-	rs := retests[f.ID]
-	if len(rs) == 0 {
-		return
-	}
-	latest := rs[0]
-	d.H4("复测记录")
-	line := fmt.Sprintf("最近复测:%s · %s", retestVerdictCN(latest.Verdict), FormatTimeUTC(latest.CreatedAt))
-	if s := strings.TrimSpace(latest.Summary); s != "" {
-		line += " · " + s
-	}
-	d.P(line)
-	if len(rs) > 1 {
-		d.P(fmt.Sprintf("历史复测共 %d 次（可在平台「发现 → 复测」查看全过程）。", len(rs)))
-	}
-}
-
 // trafficRoleCN 流量证据角色中文（A10）。
 func trafficRoleCN(role string) string {
 	switch strings.ToLower(strings.TrimSpace(role)) {
@@ -392,6 +361,8 @@ func writeFindingReviewDocx(d *Docx, f *db.DBFinding) {
 		for _, line := range lines {
 			d.P(line)
 		}
+	} else if f.Status == db.FindingPending {
+		d.P("尚无 AI 复核记录。")
 	}
 }
 
@@ -483,7 +454,6 @@ type FindingDocxInput struct {
 	ArtifactImage  func(id int64) (data []byte, caption string, ok bool)
 	GeneratedAt    time.Time
 	AssetNameMap   map[int64]string
-	Retests        []*db.FindingRetest
 	Customer       string // 委托方（空 = 省略该行）
 	Classification string // 密级占位（空 = 默认「内部资料 · 仅限授权方」）
 }
@@ -541,36 +511,21 @@ func BuildFindingDocx(in FindingDocxInput) *Docx {
 		d.Hei1("一、漏洞概述")
 		d.P(s)
 	}
-	if body := strings.TrimSpace(f.Report); body != "" {
+	if draft := RemediationDraft(f, LocaleZhCN); draft != "" {
+		d.Hei1("二、整改报告草稿")
+		writeMarkdownish(d, draft)
+	} else {
 		d.Hei1("二、详细报告")
-		writeMarkdownish(d, body)
+		writeMarkdownish(d, f.Report)
 	}
+	d.Hei1("三、证据与观察")
 	if ev := strings.TrimSpace(f.Evidence); ev != "" {
-		d.Hei1("三、证据 / PoC")
 		d.Code(ev)
 	}
-	// 四、流量证据 / 五、复测记录 —— 与总报告同源（A9/A10）
+	writeFindingObservationsDocx(d, f)
 	writeFindingReviewDocx(d, f)
 	writeDeliveryDetailsDocx(d, f, LocaleZhCN)
 	writeTrafficEvidenceDocx(d, f)
-	if len(in.Retests) > 0 {
-		d.Hei1("复测记录")
-		latest := in.Retests[0]
-		line := fmt.Sprintf("最近复测:%s · %s", retestVerdictCN(latest.Verdict), FormatTimeUTC(latest.CreatedAt))
-		if s := strings.TrimSpace(latest.Summary); s != "" {
-			line += " · " + s
-		}
-		d.P(line)
-		if len(in.Retests) > 1 {
-			d.P(fmt.Sprintf("历史复测共 %d 次。", len(in.Retests)))
-		}
-	} else if strings.EqualFold(f.Status, "pending") {
-		if f.ReportReview != nil || f.ReportReviewStale {
-			d.P("复测记录:尚无登记复测，现有结论及缺口见已有证据复核。")
-		} else {
-			d.P("复测记录:尚无登记复测。尚无 AI 复核记录。")
-		}
-	}
 	return d
 }
 

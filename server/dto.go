@@ -341,6 +341,8 @@ type FindingDTO struct {
 	ReportStale           bool                       `json:"report_stale"`
 	TrafficBindings       []db.FindingTrafficBinding `json:"traffic_bindings,omitempty"`
 	DeliveryDetails       *db.FindingDeliveryDetails `json:"delivery_details,omitempty"`
+	RemediationDraft      string                     `json:"remediation_draft,omitempty"`
+	Observations          []db.FindingObservation    `json:"observations,omitempty"`
 
 	ID        string `json:"id"`
 	FindingID string `json:"finding_id,omitempty"` // standalone findings-table id — the handle for status updates

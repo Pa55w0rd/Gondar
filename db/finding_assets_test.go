@@ -174,6 +174,8 @@ func TestFindingAssetScopeFilter(t *testing.T) {
 	rootID := seedTreeAsset(t, d, "root_domain", map[string]any{"domain": root, "root_domain": root})
 	subID := seedTreeAsset(t, d, "subdomain", map[string]any{"domain": sub, "root_domain": root})
 	otherID := seedTreeAsset(t, d, "root_domain", map[string]any{"domain": other, "root_domain": other})
+	ipID := seedTreeAsset(t, d, "ip", map[string]any{"ip": "192.0.2.241"})
+	defer d.Exec(`DELETE FROM assets WHERE id=$1`, ipID)
 
 	if _, err := d.AddFinding(tk.ID, 0, "A", "子域名上的", "high", "s", "e", "w", []int64{subID}); err != nil {
 		t.Fatal(err)
@@ -189,16 +191,28 @@ func TestFindingAssetScopeFilter(t *testing.T) {
 	if _, err := d.AddFinding(tk.ID, 0, "D", "资产已删除", "high", "s", "e", "w", []int64{999000333}); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := d.AddFinding(tk.ID, 0, "E", "IP上的发现", "high", "s", "e", "w", []int64{ipID}); err != nil {
+		t.Fatal(err)
+	}
 
 	base := FindingFilter{TaskID: strconv.FormatInt(tk.ID, 10)}
+	all, _, err := d.ListFindingsPage(base, 1, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	allIDs := make([]int64, 0, len(all))
+	for _, item := range all {
+		allIDs = append(allIDs, item.ID)
+	}
 	cases := []struct {
 		name  string
 		scope string
 		want  int
 	}{
-		{"整棵子树", assetKey(rootID), 1},      // 根域名下只有子域名那条
-		{"叶子节点", assetKey(subID), 1},       // 子域名自身
-		{"另一棵树", assetKey(otherID), 1},     // 互不串味
+		{"整棵子树", assetKey(rootID), 1},  // 根域名下只有子域名那条
+		{"叶子节点", assetKey(subID), 1},   // 子域名自身
+		{"另一棵树", assetKey(otherID), 1}, // 互不串味
+		{"IP资产", assetKey(ipID), 1},
 		{"未关联", FindingUnassignedAsset, 2}, // asset_ids 为空的 + 指向已删资产的
 		{"不存在的节点", "a:999000222", 0},       // 当前筛选下没有该节点 → 空结果,不是不过滤
 	}
@@ -213,12 +227,33 @@ func TestFindingAssetScopeFilter(t *testing.T) {
 			if total != tc.want || len(items) != tc.want {
 				t.Fatalf("scope %s: want %d findings, got total=%d items=%d", tc.scope, tc.want, total, len(items))
 			}
+			exported, err := d.ListFindingsForExport(f, nil)
+			if err != nil || len(exported) != len(items) {
+				t.Fatalf("export scope %s: %d records, %v", tc.scope, len(exported), err)
+			}
+			ids := make(map[int64]bool, len(items))
+			for _, item := range items {
+				ids[item.ID] = true
+			}
+			for _, item := range exported {
+				if !ids[item.ID] {
+					t.Fatalf("finding %d outside asset scope %s", item.ID, tc.scope)
+				}
+			}
+			pinned, err := d.ListFindingsForExport(f, allIDs)
+			if err != nil || len(pinned) != len(items) {
+				t.Fatalf("fixed ID set within asset scope %s: %d records, %v", tc.scope, len(pinned), err)
+			}
+			for _, item := range pinned {
+				if !ids[item.ID] {
+					t.Fatalf("finding %d outside asset scope %s with fixed IDs", item.ID, tc.scope)
+				}
+			}
 		})
 	}
 
-	// 不带 scope 时四条都在。
-	if _, total, err := d.ListFindingsPage(base, 1, 50); err != nil || total != 4 {
-		t.Fatalf("unscoped: want 4, got %d (%v)", total, err)
+	if _, total, err := d.ListFindingsPage(base, 1, 50); err != nil || total != 5 {
+		t.Fatalf("unscoped: want 5, got %d (%v)", total, err)
 	}
 
 	// 树上未关联桶的计数必须与点开后查到的条数一致 —— 这正是两处口径分家时会崩的断言。

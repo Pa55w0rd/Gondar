@@ -234,9 +234,9 @@ function FindingDetailInner() {
               {/* 证据下方：详细报告(Markdown 渲染) */}
               <Card>
                 <CardHeader className="flex-row items-center justify-between">
-                  <CardTitle className="text-sm">详细报告</CardTitle>
-                  {finding.report?.trim() && (
-                    <CopyButton text={redactFindingReportText(finding.report)} successMessage="已复制详细报告" />
+                  <CardTitle className="text-sm">{finding.remediation_draft ? "整改报告草稿" : "详细报告"}</CardTitle>
+                  {(finding.remediation_draft || finding.report?.trim()) && (
+                    <CopyButton text={redactFindingReportText(finding.remediation_draft || finding.report || "")} successMessage="已复制报告" />
                   )}
                 </CardHeader>
                 <CardContent>
@@ -249,7 +249,9 @@ function FindingDetailInner() {
                       <AlertDescription>流量证据已变更，详细报告待更新。</AlertDescription>
                     </Alert>
                   ) : null}
-                  {finding.report?.trim() ? (
+                  {finding.remediation_draft ? (
+                    <Markdown text={finding.remediation_draft} suppressImages />
+                  ) : finding.report?.trim() ? (
                     <>
                       <FindingReportSource source={finding.report_source} />
                       <Markdown text={finding.report} suppressImages />
@@ -421,7 +423,6 @@ function FindingDetailInner() {
               readOnly={finding.inherited}
               onChanged={load}
             />
-            <FindingRetestPanel key={`delivery-retest-${id}`} findingId={id} readOnly onCompleted={load} />
           </div>
         </TabsContent>
 

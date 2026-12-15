@@ -353,7 +353,7 @@ func unavailableFindingReportReview(reason string) db.FindingReportReview {
 // The report describes the saved record. The review and any limitations are
 // rendered separately, so a later review cannot replace another author's text.
 func savedFindingReport(job *db.FindingReportRecovery) string {
-	return fmt.Sprintf("## 已有材料\n\n本报告以已保存的发现 #%d 和证据版本 %d 为基础。登记摘要、原始证据及本次复核结果随报告展示。", job.FindingID, job.EvidenceVersion)
+	return db.FindingRecoveryPlaceholder(job.FindingID, job.EvidenceVersion)
 }
 
 func (s *Server) runFindingReportRecovery(parent context.Context, job *db.FindingReportRecovery, prov llm.Provider, cfg agent.Config, limit time.Duration) {

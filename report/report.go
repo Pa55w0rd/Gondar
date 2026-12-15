@@ -98,9 +98,13 @@ func Markdown(in Input) string {
 			if f.NodeID == nil && f.Summary != "" {
 				b.WriteString(evidenceMarkdownBlock(f.Summary))
 			}
-			if f.Report != "" {
+			if draft := RemediationDraft(f, LocaleZhCN); draft != "" {
+				b.WriteString("\n**整改报告草稿**\n\n" + draft + "\n\n")
+			} else {
 				b.WriteString("\n**已有详细报告**\n\n" + f.Report + "\n\n")
 			}
+			b.WriteString("**证据与观察**\n\n")
+			writeFindingObservationsMarkdown(&b, f)
 			writeFindingReviewMarkdown(&b, f)
 			writeDeliveryDetailsMarkdown(&b, f)
 		}

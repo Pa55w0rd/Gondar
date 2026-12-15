@@ -21,6 +21,7 @@ type DBFinding struct {
 	ReportSource          *FindingReportSource
 	ReportReview          *FindingReportReview
 	ReportReviewStale     bool
+	Observations          []FindingObservation          // completed historical observations for reports
 	TrafficBindings       []FindingTrafficBinding       // populated only for export
 	DeliveryDetails       *FindingDeliveryDetails       // populated only for detail/export
 	ReportBodies          map[int64]FindingReportBodies `json:"-"` // transient, verified originals; never persisted or sent to a model
@@ -494,38 +495,29 @@ RETURNING id, created_at`, s.expID, audit.NodeID, utf8Clean(audit.Worker), utf8C
 }
 
 // ListFindingsForExport returns findings for the 发现 page 导出功能，携带完整
-// report 字段、不分页。ids 非空时按这批 finding id 精确导出(勾选导出),忽略
-// filter;ids 为空时按 filter 导出(导出当前筛选/全部)。结果按严重等级降序、
+// report 字段、不分页。ids 非空时只导出该批编号与 filter 的交集，勾选导出使用空 filter。
+// ids 为空时按 filter 导出(导出当前筛选/全部)。结果按严重等级降序、
 // 再按时间倒序,与「导出汇总报告」的分组顺序一致。
 func (d *DB) ListFindingsForExport(f FindingFilter, ids []int64) ([]*DBFinding, error) {
 	const order = `ORDER BY CASE f.severity WHEN 'critical' THEN 4 WHEN 'high' THEN 3 WHEN 'medium' THEN 2 WHEN 'low' THEN 1 ELSE 0 END DESC, f.created_at DESC`
 	cols := findingSelectCols + findingReportDeliveryCols
 
-	var q string
-	var args []any
-	if len(ids) > 0 {
-		ph := make([]string, len(ids))
-		for i, id := range ids {
-			ph[i] = fmt.Sprintf("$%d", i+1)
-			args = append(args, id)
-		}
-		q = `SELECT ` + cols + `
-			FROM findings f
-			LEFT JOIN tasks t ON f.task_id = t.id
-			WHERE f.id IN (` + strings.Join(ph, ",") + `)
-			` + order
-	} else {
-		scoped, err := d.applyAssetScope(f)
-		if err != nil {
-			return nil, err
-		}
-		where, wargs := scoped.where()
-		q = `SELECT ` + cols + `
-			FROM findings f
-			LEFT JOIN tasks t ON f.task_id = t.id` + where + `
-			` + order
-		args = wargs
+	scoped, err := d.applyAssetScope(f)
+	if err != nil {
+		return nil, err
 	}
+	where, args := scoped.where()
+	if len(ids) > 0 {
+		if where == "" {
+			where = " WHERE "
+		} else {
+			where += " AND "
+		}
+		args = append(args, ids)
+		where += fmt.Sprintf("f.id=ANY($%d::bigint[])", len(args))
+	}
+	q := `SELECT ` + cols + `
+		FROM findings f LEFT JOIN tasks t ON f.task_id = t.id` + where + " " + order
 
 	rows, err := d.Query(q, args...)
 	if err != nil {

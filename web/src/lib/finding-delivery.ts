@@ -17,7 +17,7 @@ export function findingVersionLabel(version: number | undefined): string {
 }
 
 export function findingReportVersionLabel(finding: Finding): string {
-  return finding.report?.trim() ? findingVersionLabel(finding.report_evidence_version) : "未绑定";
+  return !finding.remediation_draft && finding.report?.trim() ? findingVersionLabel(finding.report_evidence_version) : "未绑定";
 }
 
 export function findingHasStaleReport(finding: Finding): boolean {
@@ -31,7 +31,8 @@ export function findingDeliveryTitle(finding: Finding): string {
 export function findingDeliveryGaps(finding: Finding): string[] {
   const gaps: string[] = [];
   if (!finding.assets?.length) gaps.push("尚未关联影响资产，影响范围待补充。");
-  if (!finding.report?.trim()) gaps.push("尚无详细报告，测试前提、过程和整改建议待补充。");
+  if (finding.remediation_draft) gaps.push("已有整改草稿，详细结论与整改措施待审阅补全。");
+  else if (!finding.report?.trim()) gaps.push("尚无详细报告，测试前提、过程和整改建议待补充。");
   else if (finding.report_evidence_version == null || finding.report_evidence_version < 0)
     gaps.push("报告尚未绑定证据版本，报告依据待核对。");
   if (!finding.evidence.trim() && !finding.traffic_count) gaps.push("尚无登记证据或关联流量，结论依据待补充。");
@@ -41,6 +42,18 @@ export function findingDeliveryGaps(finding: Finding): string[] {
   else if (finding.report_review.state !== "supported")
     gaps.push(finding.report_review.reason || findingReviewLabel(finding));
   return gaps;
+}
+
+const OBSERVATION_VERDICTS = {
+  reproduced: "当时仍可复现",
+  fixed: "当时判定已修复",
+  inconclusive: "当时无法确认",
+};
+
+export function findingObservationLine(item: NonNullable<Finding["observations"]>[number]): string {
+  const at = new Date(item.recorded_at).toLocaleString("zh-CN");
+  const evidence = item.has_evidence ? "证据详见原记录" : "原记录无证据正文";
+  return ["历史复测 #" + item.id, at, OBSERVATION_VERDICTS[item.verdict], evidence].join(" · ");
 }
 
 function evidenceBlock(text: string): string {
@@ -164,13 +177,15 @@ export function findingDeliveryMarkdown(finding: Finding): string {
     "",
     finding.summary ? redactFindingReportText(finding.summary) : "尚无摘要。",
     "",
-    "## 已有详细报告",
+    finding.remediation_draft ? "## 整改报告草稿" : "## 已有详细报告",
     "",
-    report ? redactFindingReportText(report) : "尚无详细报告。",
+    finding.remediation_draft || (report ? redactFindingReportText(report) : "尚无详细报告。"),
     "",
-    "## 证据原文",
+    "## 证据与观察",
     "",
     finding.evidence.trim() ? evidenceBlock(redactFindingReportText(finding.evidence)) : "尚无登记证据正文。",
+    "",
+    ...(finding.observations ?? []).map((item) => "- " + inlineText(findingObservationLine(item))),
     "",
     "## 已有证据复核",
     "",

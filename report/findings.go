@@ -82,14 +82,18 @@ func FindingsMarkdown(fs []*db.DBFinding, generatedAt time.Time, assetNames ...m
 		if s := strings.TrimSpace(f.Summary); s != "" {
 			fmt.Fprintf(&b, "%s\n\n", s)
 		}
-		if e := strings.TrimSpace(f.Evidence); e != "" {
-			b.WriteString("**证据 / PoC：**\n\n" + evidenceMarkdownBlock(e))
-		}
-		if rep := strings.TrimSpace(f.Report); rep != "" {
+		if draft := RemediationDraft(f, LocaleZhCN); draft != "" {
+			b.WriteString(draft + "\n\n")
+		} else {
 			b.WriteString("**详细报告：**\n\n")
-			b.WriteString(rep)
+			b.WriteString(f.Report)
 			b.WriteString("\n\n")
 		}
+		b.WriteString("**证据与观察**\n\n")
+		if e := strings.TrimSpace(f.Evidence); e != "" {
+			b.WriteString(evidenceMarkdownBlock(e))
+		}
+		writeFindingObservationsMarkdown(&b, f)
 		writeFindingReviewMarkdown(&b, f)
 		writeDeliveryDetailsMarkdown(&b, f)
 		b.WriteString(findingTrafficMarkdown(f, false))
@@ -119,14 +123,17 @@ func SingleFindingMarkdown(f *db.DBFinding, generatedAt time.Time, assetNames ..
 	if s := strings.TrimSpace(f.Summary); s != "" {
 		fmt.Fprintf(&b, "## 概述\n\n%s\n\n", s)
 	}
-	if e := strings.TrimSpace(f.Evidence); e != "" {
-		b.WriteString("## 证据 / PoC\n\n" + evidenceMarkdownBlock(e))
-	}
-	if rep := strings.TrimSpace(f.Report); rep != "" {
+	if draft := RemediationDraft(f, LocaleZhCN); draft != "" {
+		b.WriteString("## 整改报告草稿\n\n" + draft + "\n\n")
+	} else {
 		b.WriteString("## 详细报告\n\n")
-		b.WriteString(rep)
-		b.WriteString("\n")
+		b.WriteString(f.Report + "\n\n")
 	}
+	b.WriteString("## 证据与观察\n\n")
+	if e := strings.TrimSpace(f.Evidence); e != "" {
+		b.WriteString(evidenceMarkdownBlock(e))
+	}
+	writeFindingObservationsMarkdown(&b, f)
 	writeFindingReviewMarkdown(&b, f)
 	writeDeliveryDetailsMarkdown(&b, f)
 	b.WriteString(findingTrafficMarkdown(f, true))
@@ -135,7 +142,7 @@ func SingleFindingMarkdown(f *db.DBFinding, generatedAt time.Time, assetNames ..
 
 func findingDeliveryLines(f *db.DBFinding) []string {
 	reportVersion := "未绑定"
-	if strings.TrimSpace(f.Report) != "" && f.ReportEvidenceVersion >= 0 {
+	if !db.FindingNeedsReportDraft(f) && f.ReportEvidenceVersion >= 0 {
 		reportVersion = fmt.Sprint(f.ReportEvidenceVersion)
 	}
 	lines := []string{
@@ -149,8 +156,8 @@ func findingDeliveryLines(f *db.DBFinding) []string {
 		lines = append(lines, "影响范围:尚未关联影响资产。")
 	}
 	switch {
-	case strings.TrimSpace(f.Report) == "":
-		lines = append(lines, "报告状态:尚无详细报告，测试前提、过程和整改建议待补充。")
+	case db.FindingNeedsReportDraft(f):
+		lines = append(lines, "报告状态:已有整改草稿，详细报告待审阅补全。")
 	case f.ReportEvidenceVersion < 0:
 		lines = append(lines, "报告状态:未绑定证据版本，报告依据待核对。")
 	case findingReportStale(f):
@@ -162,7 +169,7 @@ func findingDeliveryLines(f *db.DBFinding) []string {
 }
 
 func findingReportStale(f *db.DBFinding) bool {
-	return strings.TrimSpace(f.Report) != "" && f.ReportEvidenceVersion >= 0 && f.EvidenceVersion != f.ReportEvidenceVersion
+	return !db.FindingNeedsReportDraft(f) && f.ReportEvidenceVersion >= 0 && f.EvidenceVersion != f.ReportEvidenceVersion
 }
 
 func markdownAssetNames(maps []map[int64]string) map[int64]string {

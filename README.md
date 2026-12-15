@@ -6,7 +6,7 @@ Gondar 是从 **ARTEX 开源代码二次开发**而来的个人实验项目。�
 
 本项目从 **0.1** 重新编号。这是版本命名调整，不是回滚代码或删除此前的修改。公开仓库以源码快照建立首次提交，之前的维护历史与标签保存在本地；首次提交的作者身份不改变上游代码的版权归属。
 
-当前维护版本为 **0.4.10**，在0.4.9的结构化证据交付和完整报文报告基础上增加流量存储治理：普通未引用流量默认保留3天、上限20GB可配置；保护已绑定证据、活跃或暂停任务及待核验材料；提供无损压缩、容量告警和超限暂停录制。原始材料、覆盖对账、持续模式、防空转及故障保护保留。详见[更新说明](RELEASE_NOTES.md)和[0.4.10 详细说明](docs/0.4.10-changes.md)。
+当前维护版本为 **0.4.11**，完善发现页的报告草稿、证据与历史观察展示，修正按资产筛选后的批量导出，并在发现总览增加跨页串行批量复测。原始材料、覆盖对账、持续模式、防空转及故障保护保留。详见[更新说明](RELEASE_NOTES.md)和[0.4.11 详细说明](docs/0.4.11-changes.md)。
 
 ## 来源与版权
 
@@ -31,7 +31,7 @@ Gondar 是从 **ARTEX 开源代码二次开发**而来的个人实验项目。�
 
 ## Docker 部署
 
-Docker Hub 镜像为 [pa55w0rd01/gondar](https://hub.docker.com/r/pa55w0rd01/gondar)，维护版本使用 `0.4.10` 标签，`latest` 指向最新发行版。发布状态、实际平台与固定镜像摘要见 [Releases](https://github.com/Pa55w0rd/Gondar/releases/tag/v0.4.10)。
+Docker Hub 镜像为 [pa55w0rd01/gondar](https://hub.docker.com/r/pa55w0rd01/gondar)，维护版本使用 `0.4.11` 标签，`latest` 指向最新发行版。发布状态、实际平台与固定镜像摘要见 [Releases](https://github.com/Pa55w0rd/Gondar/releases/tag/v0.4.11)。
 
 ```bash
 git clone https://github.com/Pa55w0rd/Gondar.git
@@ -57,10 +57,10 @@ docker compose up -d
 bash ./install.sh --verify-only --version=latest -y
 
 # 二进制模式：安装程序、PostgreSQL和systemd服务，首次启动后在页面设置密码。
-sudo bash ./install.sh --mode=binary --version=v0.4.10 -y
+sudo bash ./install.sh --mode=binary --version=v0.4.11 -y
 
 # Docker模式：使用Releases部署说明中公布并核对过的完整镜像摘要。
-sudo bash ./install.sh --mode=docker --version=v0.4.10 \
+sudo bash ./install.sh --mode=docker --version=v0.4.11 \
   --image='pa55w0rd01/gondar@sha256:在此填入Releases公布的完整摘要' -y
 ```
 
@@ -83,7 +83,7 @@ Docker中使用应用内更新时，程序替换发生在当前容器可写层�
 ```bash
 git clone https://github.com/Pa55w0rd/Gondar.git
 cd Gondar
-GONDAR_BUILD_VERSION=0.4.10 GONDAR_OUTPUT=dist/amd64/gondar ./build.sh --target linux/amd64
+GONDAR_BUILD_VERSION=0.4.11 GONDAR_OUTPUT=dist/amd64/gondar ./build.sh --target linux/amd64
 docker build -t gondar:local .
 cp .env.example .env
 # 将 .env 的 GONDAR_IMAGE 改为 gondar、GONDAR_TAG 改为 local，并配置数据库密码：

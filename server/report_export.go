@@ -89,17 +89,12 @@ func assetDisplayName(a *db.Asset) string {
 	return ""
 }
 
-// reportRetests 批量取各 finding 的复测记录（A9；最新在前，ListFindingRetests 已按 id DESC）。
-func (s *Server) reportRetests(findings []*db.DBFinding) map[int64][]*db.FindingRetest {
-	out := make(map[int64][]*db.FindingRetest)
-	for _, f := range findings {
-		rs, err := s.m.pg.ListFindingRetests(f.ID)
-		if err != nil || len(rs) == 0 {
-			continue
-		}
-		out[f.ID] = rs
+func (s *Server) loadFindingObservations(w http.ResponseWriter, r *http.Request, findings []*db.DBFinding) bool {
+	if err := s.m.pg.LoadFindingObservations(r.Context(), findings); err != nil {
+		writeErr(w, http.StatusInternalServerError, "读取历史观察结果失败")
+		return false
 	}
-	return out
+	return true
 }
 
 func (s *Server) reportTaskAssets(ctx context.Context, taskID int64, withAppendix bool) (map[string]int, map[string][]string, error) {
@@ -157,6 +152,9 @@ func (s *Server) exportTaskDocx(w http.ResponseWriter, r *http.Request) {
 		evidenceError(w, err)
 		return
 	}
+	if !s.loadFindingObservations(w, r, findings) {
+		return
+	}
 	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
 	counts, appendix, err := s.reportTaskAssets(r.Context(), taskID, true)
 	if err != nil {
@@ -172,7 +170,6 @@ func (s *Server) exportTaskDocx(w http.ResponseWriter, r *http.Request) {
 		AssetCounts:    counts,
 		Findings:       findings,
 		AssetNames:     s.reportAssetNames(findings),
-		Retests:        s.reportRetests(findings),
 		Customer:       s.taskCustomerNames(t),
 		TestWindow:     taskTestWindow(t),
 		AppendixAssets: appendix,
@@ -318,11 +315,10 @@ func (s *Server) exportFindingDocx(w http.ResponseWriter, r *http.Request) {
 		evidenceError(w, err)
 		return
 	}
-	doc, err := s.findingWordDocument(f, time.Now(), locale)
-	if err != nil {
-		writeErr(w, 500, "生成报告失败")
+	if !s.loadFindingObservations(w, r, []*db.DBFinding{f}) {
 		return
 	}
+	doc := s.findingWordDocument(f, time.Now(), locale)
 	name := fmt.Sprintf("gondar-finding-%d-%s.docx", f.ID, time.Now().Format("20060102"))
 	w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
 	w.Header().Set("Content-Disposition", attachmentDisposition(name))
@@ -330,16 +326,8 @@ func (s *Server) exportFindingDocx(w http.ResponseWriter, r *http.Request) {
 	_ = doc.Encode(w)
 }
 
-func (s *Server) findingWordDocument(f *db.DBFinding, generatedAt time.Time, locales ...report.Locale) (*report.Docx, error) {
-	locale := report.LocaleZhCN
-	if len(locales) > 0 {
-		locale = locales[0]
-	}
+func (s *Server) findingWordDocument(f *db.DBFinding, generatedAt time.Time, locale report.Locale) *report.Docx {
 	names := s.reportAssetNames([]*db.DBFinding{f})
-	retests, err := s.m.pg.ListFindingRetests(f.ID)
-	if err != nil {
-		return nil, err
-	}
 	customer := ""
 	classification := ""
 	if f.TaskID != nil && *f.TaskID > 0 {
@@ -348,12 +336,11 @@ func (s *Server) findingWordDocument(f *db.DBFinding, generatedAt time.Time, loc
 			classification = "内部资料 · 仅限授权方"
 		}
 	}
-	doc := report.BuildFindingDocx(report.FindingDocxInput{
+	return report.BuildFindingDocx(report.FindingDocxInput{
 		Locale:         locale,
 		Finding:        f,
 		GeneratedAt:    generatedAt,
 		AssetNameMap:   names,
-		Retests:        retests,
 		Customer:       customer,
 		Classification: classification,
 		DeliveryImage: func(findingID, artifactID int64) ([]byte, string, bool) {
@@ -371,7 +358,6 @@ func (s *Server) findingWordDocument(f *db.DBFinding, generatedAt time.Time, loc
 			return s.artifactImageResolver(strconv.FormatInt(*f.TaskID, 10), f.ID)
 		}(),
 	})
-	return doc, nil
 }
 
 func localizedReportTitle(locale report.Locale, description string) string {

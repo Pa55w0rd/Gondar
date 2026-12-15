@@ -54,17 +54,21 @@ func severityLabel(locale Locale, severity string) string {
 	}
 }
 
-func writeLocalizedFinding(d *Docx, f *db.DBFinding, names map[int64]string, retests []*db.FindingRetest) {
+func writeLocalizedFinding(d *Docx, f *db.DBFinding, names map[int64]string) {
 	l := d.locale.text
 	d.P(fmt.Sprintf("%s #%d", l("原报告编号", "原報告編號", "Original finding"), f.ID))
 	if f.TaskID != nil {
 		d.P(fmt.Sprintf("%s #%d", l("原任务编号", "原任務編號", "Source task"), *f.TaskID))
 	}
 	d.P(l("类别 / 严重度 / 状态: ", "類別 / 嚴重度 / 狀態: ", "Category / severity / status: ") + f.VulnClass + " / " + severityLabel(d.locale, f.Severity) + " / " + f.Status)
-	d.P(fmt.Sprintf("%s %d · %s %d", l("当前证据版本", "目前證據版本", "Current evidence version"), f.EvidenceVersion, l("报告依据版本", "報告依據版本", "Report evidence version"), f.ReportEvidenceVersion))
+	reportVersion := l("未绑定", "未綁定", "Unbound")
+	if !db.FindingNeedsReportDraft(f) && f.ReportEvidenceVersion >= 0 {
+		reportVersion = fmt.Sprint(f.ReportEvidenceVersion)
+	}
+	d.P(fmt.Sprintf("%s %d · %s %s", l("当前证据版本", "目前證據版本", "Current evidence version"), f.EvidenceVersion, l("报告依据版本", "報告依據版本", "Report evidence version"), reportVersion))
 	switch {
-	case strings.TrimSpace(f.Report) == "":
-		d.P(l("尚无详细报告。", "尚無詳細報告。", "No detailed report has been saved."))
+	case db.FindingNeedsReportDraft(f):
+		d.P(l("已有整改草稿，详细报告待审阅补全。", "已有整改草稿，詳細報告待審閱補全。", "Remediation draft available. Detailed report pending review."))
 	case f.ReportEvidenceVersion < 0:
 		d.P(l("报告未绑定证据版本，依据待核对。", "報告未綁定證據版本，依據待核對。", "The report is not tied to an evidence version; its basis needs review."))
 	case findingReportStale(f):
@@ -80,14 +84,18 @@ func writeLocalizedFinding(d *Docx, f *db.DBFinding, names map[int64]string, ret
 		d.H4(l("摘要（原文）", "摘要（原文）", "Summary (original text)"))
 		d.P(f.Summary)
 	}
-	if f.Report != "" {
+	if draft := RemediationDraft(f, d.locale); draft != "" {
+		d.H4(l("整改报告草稿", "整改報告草稿", "Remediation draft"))
+		writeMarkdownish(d, draft)
+	} else {
 		d.H4(l("详细报告（原文）", "詳細報告（原文）", "Detailed report (original text)"))
 		writeMarkdownish(d, f.Report)
 	}
+	d.H4(l("证据与观察", "證據與觀察", "Evidence and observations"))
 	if f.Evidence != "" {
-		d.H4(l("登记证据（原文）", "登記證據（原文）", "Recorded evidence (original text)"))
 		d.Code(f.Evidence)
 	}
+	writeFindingObservationsDocx(d, f)
 	writeDeliveryDetailsDocx(d, f, d.locale)
 	d.H4(l("已有证据复核", "已有證據覆核", "Review of saved evidence"))
 	if f.ReportReviewStale {
@@ -117,14 +125,6 @@ func writeLocalizedFinding(d *Docx, f *db.DBFinding, names map[int64]string, ret
 			d.Code(binding.Snapshot.RespHead)
 		}
 	}
-	d.H4(l("复测记录", "複測紀錄", "Retest records"))
-	if len(retests) == 0 {
-		d.P(l("尚无登记复测。", "尚無登記複測。", "No retest has been recorded."))
-	}
-	for _, retest := range retests {
-		d.P(FormatTimeUTC(retest.CreatedAt) + " · " + retest.Verdict)
-		d.P(retest.Summary)
-	}
 }
 
 func buildLocalizedFindingDocx(in FindingDocxInput) *Docx {
@@ -134,7 +134,7 @@ func buildLocalizedFindingDocx(in FindingDocxInput) *Docx {
 	d.SetHeaderText(title)
 	localizedCover(d, title, in.Customer, in.Classification, in.GeneratedAt)
 	d.H1(in.Locale.text("发现与交付材料", "發現與交付材料", "Finding and delivery material"))
-	writeLocalizedFinding(d, in.Finding, in.AssetNameMap, in.Retests)
+	writeLocalizedFinding(d, in.Finding, in.AssetNameMap)
 	return d
 }
 
@@ -172,7 +172,7 @@ func buildLocalizedTaskDocx(in TaskDocxInput) *Docx {
 	sortFindingsForExport(items)
 	for i, finding := range items {
 		d.H2(fmt.Sprintf("3.%d [%s] %s", i+1, severityLabel(in.Locale, finding.Severity), findingTitle(finding)))
-		writeLocalizedFinding(d, finding, in.AssetNames, in.Retests[finding.ID])
+		writeLocalizedFinding(d, finding, in.AssetNames)
 	}
 	d.H1(l("四、整改材料", "四、整改材料", "4. Remediation material"))
 	d.P(l("具体修复建议沿用各发现原报告；优先级参考已登记严重度。未提供的建议保持缺省。", "具體修復建議沿用各發現原報告；優先級參考已登記嚴重度。未提供的建議保持缺省。", "Remediation advice remains in each original report. Recorded severity informs priority; missing advice is left unspecified."))

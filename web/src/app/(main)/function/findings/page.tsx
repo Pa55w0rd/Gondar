@@ -11,8 +11,10 @@ import {
   ClockIcon,
   DownloadIcon,
   InfoIcon,
+  RotateCcwIcon,
   SearchIcon,
   ShieldAlertIcon,
+  SquareIcon,
   TriangleAlertIcon,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -257,6 +259,17 @@ export default function FindingsPage() {
   );
   const [exporting, setExporting] = React.useState(false);
   const [reportLocale, setReportLocale] = React.useState<import("@/lib/types").ReportLocale>("zh-CN");
+  const [batchRetestOpen, setBatchRetestOpen] = React.useState(false);
+  const [batchRetestNotes, setBatchRetestNotes] = React.useState("");
+  const [batchRetestRunning, setBatchRetestRunning] = React.useState(false);
+  const [batchRetestProgress, setBatchRetestProgress] = React.useState({
+    done: 0,
+    total: 0,
+    started: 0,
+    skipped: 0,
+    failed: 0,
+  });
+  const cancelBatchRetest = React.useRef(false);
 
   const toggleSelected = React.useCallback((id: string, checked: boolean) => {
     setSelectedIds((prev) => {
@@ -291,7 +304,15 @@ export default function FindingsPage() {
         format: exportFormat,
         locale: reportLocale,
         scope: exportScope,
-        filters: { severity, status, vulnclass, task, query, sort },
+        filters: {
+          severity,
+          status,
+          vulnclass,
+          task,
+          query,
+          sort,
+          assetScope: view === "asset" ? (assetScope ?? undefined) : undefined,
+        },
         ids: [...selectedIds],
       });
       setExportOpen(false);
@@ -300,6 +321,68 @@ export default function FindingsPage() {
       toast.error(`导出失败：${(e as Error).message}`);
     } finally {
       setExporting(false);
+    }
+  }
+
+  function openBatchRetest() {
+    setBatchRetestNotes("");
+    setBatchRetestProgress({ done: 0, total: selectedIds.size, started: 0, skipped: 0, failed: 0 });
+    setBatchRetestOpen(true);
+  }
+
+  async function runBatchRetest() {
+    if (batchRetestRunning || selectedIds.size === 0) return;
+    const ids = [...selectedIds];
+    const notes = batchRetestNotes.trim();
+    cancelBatchRetest.current = false;
+    setBatchRetestRunning(true);
+    setBatchRetestProgress({ done: 0, total: ids.length, started: 0, skipped: 0, failed: 0 });
+
+    let started = 0;
+    let skipped = 0;
+    let failed = 0;
+    let done = 0;
+    for (const id of ids) {
+      if (cancelBatchRetest.current) break;
+      const active = activeRetests[id];
+      if (active) {
+        skipped++;
+      } else {
+        try {
+          const result = await api.startFindingRetest(id, notes);
+          const retest = result.retest;
+          if (retest.conversation_id != null && (retest.status === "pending" || retest.status === "running")) {
+            const activeStatus: ActiveFindingRetest["status"] = retest.status === "pending" ? "pending" : "running";
+            setActiveRetests((current) => ({
+              ...current,
+              [id]: {
+                id: retest.id,
+                finding_id: id,
+                conversation_id: retest.conversation_id as number,
+                status: activeStatus,
+              },
+            }));
+            if (result.created) started++;
+            else skipped++;
+          } else {
+            failed++;
+          }
+        } catch {
+          // 单条失败不阻断整批，剩余条目继续排队并在最终摘要中体现。
+          failed++;
+        }
+      }
+      done++;
+      setBatchRetestProgress({ done, total: ids.length, started, skipped, failed });
+      if (done < ids.length && !cancelBatchRetest.current) {
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+      }
+    }
+    setBatchRetestRunning(false);
+    if (cancelBatchRetest.current) {
+      toast.info(`已停止排队：已处理 ${done}/${ids.length} 条，已启动 ${started} 条`);
+    } else {
+      toast.success(`批量复测排队完成：已启动 ${started} 条，跳过 ${skipped} 条，失败 ${failed} 条`);
     }
   }
 
@@ -672,7 +755,14 @@ export default function FindingsPage() {
       api
         .getFinding(fid)
         .then((full) =>
-          setReports((r) => ({ ...r, [key]: { status: "done", text: full.report ?? "", source: full.report_source } })),
+          setReports((r) => ({
+            ...r,
+            [key]: {
+              status: "done",
+              text: full.remediation_draft ?? full.report ?? "",
+              source: full.remediation_draft ? undefined : full.report_source,
+            },
+          })),
         )
         .catch(() => setReports((r) => ({ ...r, [key]: { status: "error", text: "" } })));
     },
@@ -965,7 +1055,15 @@ export default function FindingsPage() {
 
           <div className="ml-auto flex items-center gap-3">
             {selectedIds.size > 0 && (
-              <span className="text-muted-foreground text-xs tabular-nums">已选 {selectedIds.size} 条</span>
+              <>
+                <span className="text-muted-foreground text-xs tabular-nums">跨页已选 {selectedIds.size} 条</span>
+                <Button size="sm" variant="outline" onClick={openBatchRetest}>
+                  <RotateCcwIcon /> 批量复测
+                </Button>
+                <Button size="sm" variant="ghost" onClick={() => setSelectedIds(new Set())}>
+                  清空勾选
+                </Button>
+              </>
             )}
             <Button size="sm" variant="outline" onClick={openExport}>
               <DownloadIcon /> 导出
@@ -1263,7 +1361,12 @@ export default function FindingsPage() {
                 </label>
               </RadioGroup>
             </div>
-            {exportFormat === "docx-zip" && <div className="space-y-2"><ReportLocaleSelect value={reportLocale} onChange={setReportLocale} disabled={exporting} /><p className="text-muted-foreground text-xs">切换版式语言；正文及原始报文沿用原文，未作全文翻译。</p></div>}
+            {exportFormat === "docx-zip" && (
+              <div className="space-y-2">
+                <ReportLocaleSelect value={reportLocale} onChange={setReportLocale} disabled={exporting} />
+                <p className="text-muted-foreground text-xs">切换版式语言；正文及原始报文沿用原文，未作全文翻译。</p>
+              </div>
+            )}
           </div>
 
           <DialogFooter>
@@ -1273,6 +1376,59 @@ export default function FindingsPage() {
             <Button onClick={doExport} disabled={exporting || (exportScope === "selected" && selectedIds.size === 0)}>
               <DownloadIcon /> {exporting ? "导出中…" : "导出"}
             </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={batchRetestOpen}
+        onOpenChange={(open) => {
+          if (batchRetestRunning) return;
+          setBatchRetestOpen(open);
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>批量复测发现</DialogTitle>
+            <DialogDescription>
+              将按当前跨页勾选的 {selectedIds.size} 条发现逐条排队，已在复测的条目自动跳过；单条失败不会中断其余条目。
+            </DialogDescription>
+          </DialogHeader>
+          <FieldGroup>
+            <Field data-disabled={batchRetestRunning}>
+              <FieldLabel htmlFor="batch-retest-notes">统一补充说明（可选）</FieldLabel>
+              <Textarea
+                id="batch-retest-notes"
+                value={batchRetestNotes}
+                maxLength={4000}
+                rows={4}
+                disabled={batchRetestRunning}
+                onChange={(event) => setBatchRetestNotes(event.target.value)}
+                placeholder="例如：使用已部署修复版本和原测试条件逐条复核。"
+              />
+              <FieldDescription>每条复测都会保留这段说明，单条复测仍可在详情页补充独立说明。</FieldDescription>
+            </Field>
+            {batchRetestProgress.total > 0 && (
+              <div className="rounded-md border bg-muted/30 px-3 py-2 text-sm">
+                {batchRetestRunning ? "正在排队" : "排队结果"}：{batchRetestProgress.done}/{batchRetestProgress.total}
+                ；已启动 {batchRetestProgress.started}，跳过 {batchRetestProgress.skipped}，失败{" "}
+                {batchRetestProgress.failed}
+              </div>
+            )}
+          </FieldGroup>
+          <DialogFooter>
+            <Button variant="outline" disabled={batchRetestRunning} onClick={() => setBatchRetestOpen(false)}>
+              关闭
+            </Button>
+            {batchRetestRunning ? (
+              <Button variant="outline" onClick={() => (cancelBatchRetest.current = true)}>
+                <SquareIcon data-icon="inline-start" /> 停止排队
+              </Button>
+            ) : (
+              <Button onClick={() => void runBatchRetest()} disabled={selectedIds.size === 0}>
+                <RotateCcwIcon data-icon="inline-start" /> 开始批量复测
+              </Button>
+            )}
           </DialogFooter>
         </DialogContent>
       </Dialog>

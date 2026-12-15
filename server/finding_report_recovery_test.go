@@ -282,7 +282,8 @@ func TestReportRecoveryCitesOnlyReadableSavedEvidence(t *testing.T) {
 				}
 				return
 			}
-			if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "详细报告已交付") || !strings.Contains(w.Body.String(), f.ReportReview.Reason) {
+			if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "整改报告草稿") ||
+				strings.Contains(w.Body.String(), "详细报告已交付") || !strings.Contains(w.Body.String(), f.ReportReview.Reason) {
 				t.Fatal("report export omitted the delivery status or review limitation")
 			}
 		})
